@@ -5,6 +5,7 @@
 //! when it is built, so a value of its type is always a valid one and code
 //! holding it never checks it again.
 
+mod access_token;
 mod cpu_limit;
 mod engine_access;
 mod error;
@@ -29,6 +30,7 @@ mod runner_scope;
 mod runner_status;
 mod validate;
 
+pub use access_token::AccessToken;
 pub use cpu_limit::CpuLimit;
 pub use engine_access::EngineAccess;
 pub use error::InvalidValue;

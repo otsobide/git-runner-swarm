@@ -291,7 +291,8 @@ finishes the requests under way and exits; runners are left running.
 3. `RunnerService::create` picks the image (the one asked for, or the
    forge's default) and makes a `RunnerDefinition` with a new id.
 4. It lists the existing runners, and refuses the new one (`409`) if
-   another has the same name in the same scope, ignoring case.
+   another has the same name in the same scope, ignoring case. From
+   here to the runner's launch, no other runner is created.
 5. The image adapter turns the definition and the token into a
    `LaunchSpec`.
 6. The runtime pulls the image if Docker lacks it, finds the groups of

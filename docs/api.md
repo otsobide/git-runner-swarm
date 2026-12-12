@@ -184,6 +184,9 @@ curl -X POST http://localhost:8080/api/runners \
 The answer is `201 Created` with the runner, as above. The token is
 never part of any answer.
 
+Runners are created one at a time: of two asked for at once under one
+name for one URL, the second waits for the first and is answered `409`.
+
 ## `GET /api/runners/{id}`
 
 The runner, or `404` if there is none with that id.

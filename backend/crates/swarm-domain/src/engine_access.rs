@@ -3,11 +3,15 @@ use std::str::FromStr;
 
 use crate::InvalidValue;
 
-/// Whether a runner's jobs may use the container engine the runner itself
-/// runs on: to build images and run containers, as many workflows do.
+/// Which container engine a runner's jobs may use, if any: to build images
+/// and run containers, as many workflows do.
 ///
-/// An engine's access is its host's: jobs given it can do anything on the
-/// host that root can. So it is never given unless asked for.
+/// The host's engine is its host's: jobs given it can do anything on the
+/// host that root can, and what they start and leave is the host's. An
+/// engine of the runner's own keeps the jobs' containers, images and
+/// volumes apart from the host's, though not the jobs from the host: an
+/// engine needs privileges of the host's to run. So neither is given
+/// unless asked for.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum EngineAccess {
     /// The runner's jobs have no engine to use.
@@ -15,21 +19,33 @@ pub enum EngineAccess {
     Isolated,
     /// The runner's jobs use the engine of the host the runner runs on.
     Host,
+    /// The runner's jobs use an engine of the runner's own, which runs
+    /// beside it for as long as the runner exists, and no longer.
+    Own,
 }
 
 impl EngineAccess {
-    pub const ALL: [EngineAccess; 2] = [EngineAccess::Isolated, EngineAccess::Host];
+    pub const ALL: [EngineAccess; 3] = [
+        EngineAccess::Isolated,
+        EngineAccess::Host,
+        EngineAccess::Own,
+    ];
 
-    /// `isolated` or `host`.
+    /// `none`, `host` or `own`.
     pub fn as_str(self) -> &'static str {
         match self {
-            EngineAccess::Isolated => "isolated",
+            EngineAccess::Isolated => "none",
             EngineAccess::Host => "host",
+            EngineAccess::Own => "own",
         }
     }
 
     pub fn is_host(self) -> bool {
         self == EngineAccess::Host
+    }
+
+    pub fn is_own(self) -> bool {
+        self == EngineAccess::Own
     }
 }
 
@@ -50,7 +66,7 @@ impl FromStr for EngineAccess {
             .ok_or_else(|| {
                 InvalidValue::new(
                     "engine access",
-                    format!("`{value}` is neither isolated nor host"),
+                    format!("`{value}` is not none, host or own"),
                 )
             })
     }
@@ -64,6 +80,15 @@ mod tests {
     fn is_isolated_unless_told_otherwise() {
         assert_eq!(EngineAccess::default(), EngineAccess::Isolated);
         assert!(!EngineAccess::default().is_host());
+        assert!(!EngineAccess::default().is_own());
+    }
+
+    #[test]
+    fn tells_the_hosts_engine_from_one_of_the_runners_own() {
+        assert!(EngineAccess::Host.is_host());
+        assert!(!EngineAccess::Host.is_own());
+        assert!(EngineAccess::Own.is_own());
+        assert!(!EngineAccess::Own.is_host());
     }
 
     #[test]
@@ -72,6 +97,7 @@ mod tests {
             assert_eq!(access.to_string().parse(), Ok(access));
         }
         assert_eq!("HOST".parse(), Ok(EngineAccess::Host));
+        assert_eq!("none".parse(), Ok(EngineAccess::Isolated));
     }
 
     #[test]
@@ -79,6 +105,6 @@ mod tests {
         let error = "root".parse::<EngineAccess>().unwrap_err();
 
         assert_eq!(error.field(), "engine access");
-        assert_eq!(error.reason(), "`root` is neither isolated nor host");
+        assert_eq!(error.reason(), "`root` is not none, host or own");
     }
 }

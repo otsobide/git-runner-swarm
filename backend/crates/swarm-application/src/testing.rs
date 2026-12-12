@@ -75,6 +75,7 @@ pub(crate) struct FakeRuntime {
     launched: Mutex<Vec<LaunchSpec>>,
     logs: Mutex<HashMap<RunnerId, Vec<LogLine>>>,
     pulls_fail: bool,
+    unreachable: bool,
 }
 
 impl FakeRuntime {
@@ -89,6 +90,14 @@ impl FakeRuntime {
     pub(crate) fn failing_pulls() -> Self {
         Self {
             pulls_fail: true,
+            ..Self::default()
+        }
+    }
+
+    /// A runtime that does not answer when asked whether it is there.
+    pub(crate) fn unreachable() -> Self {
+        Self {
+            unreachable: true,
             ..Self::default()
         }
     }
@@ -137,6 +146,13 @@ impl FakeRuntime {
 
 #[async_trait]
 impl RunnerRuntime for FakeRuntime {
+    async fn ping(&self) -> Result<(), RuntimeError> {
+        if self.unreachable {
+            return Err(RuntimeError::Unreachable("no socket".to_owned()));
+        }
+        Ok(())
+    }
+
     async fn ensure_image(&self, image: &ImageReference) -> Result<(), RuntimeError> {
         tokio::task::yield_now().await;
         if self.pulls_fail {

@@ -95,6 +95,16 @@ impl RunnerService {
         }
     }
 
+    /// Checks the runtime runners run on answers: without it, the panel
+    /// serves but can do nothing.
+    ///
+    /// # Errors
+    ///
+    /// When the runtime cannot be reached.
+    pub async fn health(&self) -> Result<(), RunnerError> {
+        Ok(self.runtime.ping().await?)
+    }
+
     /// The images runners can be created from.
     pub fn images(&self) -> &RunnerImages {
         &self.images
@@ -563,6 +573,18 @@ mod tests {
         let runners = service(&runtime).list(&RunnerFilter::any()).await.unwrap();
 
         assert_eq!(names(&runners), ["newest-a", "newest-b", "oldest"]);
+    }
+
+    #[tokio::test]
+    async fn says_whether_its_runtime_answers() {
+        let answering = Arc::new(FakeRuntime::default());
+        let unreachable = Arc::new(FakeRuntime::unreachable());
+
+        assert!(service(&answering).health().await.is_ok());
+        assert!(matches!(
+            service(&unreachable).health().await,
+            Err(RunnerError::Runtime(RuntimeError::Unreachable(_)))
+        ));
     }
 
     #[tokio::test]

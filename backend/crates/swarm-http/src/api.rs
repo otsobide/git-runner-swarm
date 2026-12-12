@@ -19,7 +19,7 @@ type Service = State<Arc<RunnerService>>;
 
 /// The API, its endpoints relative to where it is mounted:
 ///
-/// - `GET /health`: whether the panel is up.
+/// - `GET /health`: whether the panel is up and reaches its runtime.
 /// - `GET /images`: the images runners can be created from.
 /// - `GET /runners`: the runners, filtered by the query parameters
 ///   `forge`, `owner`, `repository`, `scope`, `status`, `label` and `q`.
@@ -42,8 +42,11 @@ pub fn api(service: Arc<RunnerService>) -> Router {
         .with_state(service)
 }
 
-async fn health() -> Json<Value> {
-    Json(json!({ "status": "ok" }))
+/// The panel is up when it can do its work, not when it merely answers:
+/// without the runtime its runners run on, it manages nothing.
+async fn health(State(service): Service) -> Result<Json<Value>, ApiError> {
+    service.health().await?;
+    Ok(Json(json!({ "status": "ok" })))
 }
 
 async fn images(State(service): Service) -> Json<Vec<ImageResponse>> {

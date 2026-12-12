@@ -10,9 +10,10 @@ filesystem: Docker's socket is root on the host. The panel's container
 runs as root for the same reason (it would gain nothing by not doing
 so).
 
-The panel has **no login**. Whoever can reach it can create, stop and
-delete runners, and so, through Docker, could do anything on the host
-that the panel's code lets them, and anything a bug in it might.
+Unless it is given a password, the panel has **no login**. Whoever can
+reach it can create, stop and delete runners, and so, through Docker,
+could do anything on the host that the panel's code lets them, and
+anything a bug in it might.
 
 So:
 
@@ -24,6 +25,10 @@ So:
   ```
 
   then open <http://localhost:8080> on your own machine.
+
+- **Give it a password**, if anyone else can reach that host, or its
+  port: see [The password](#the-password), also for what a password
+  does not do.
 
 - **Or put it behind a proxy that authenticates**, and serves it over
   HTTPS. With Caddy, for example:
@@ -47,8 +52,64 @@ So:
         GRS_ALLOWED_HOSTS: runners.example.com
   ```
 
-- **Never publish its port on a public interface** without one of the
-  two.
+- **Never publish its port on a public interface** as it is. Without a
+  password, that hands the host to whoever finds the port; with one,
+  the password still crosses the network for anyone on the way to
+  read.
+
+## The password
+
+Set [`GRS_PASSWORD`](configuration.md#grs_password), and the panel asks
+for it: the web panel shows a login form in its own place, and the API
+answers `401` until a request shows the password is known, by the
+cookie of a session opened by logging in, or by the password itself,
+sent by a script as a bearer token (see
+[api.md](api.md#logging-in)). Left unset, nothing is asked of anyone.
+
+What it does, and what it does not:
+
+- **It guards the whole API.** Every path under `/api` is refused to
+  who has not logged in, but for two: `GET /api/health`, which says
+  whether the panel is up and reaches Docker, and nothing else, and
+  which the image's health check asks with no password to give; and
+  `/api/session`, where one logs in. The web panel's own files are
+  served to anyone, the login form being among them: they hold the
+  panel's code, and nothing of any runner.
+- **It is one password, not accounts.** Everyone who uses the panel
+  shares it, each of them can do everything, and nothing records who
+  did what. To change it, set another and restart the panel, which
+  logs everyone out.
+- **It crosses the network as it is typed.** The panel speaks plain
+  HTTP. On the panel's own host, or through an SSH tunnel, nobody is in
+  between. Across a network, whoever can watch the traffic reads the
+  password as it is sent, and the session's cookie after it. So a
+  password does not make the panel safe to publish by itself: beyond
+  localhost, it still belongs behind a tunnel, or behind a proxy that
+  serves it over HTTPS. Behind such a proxy, the cookie is marked
+  `Secure`, never to be sent over plain HTTP, when the proxy says the
+  request came over HTTPS (`X-Forwarded-Proto: https`, which Caddy
+  sends on its own, and nginx when told to).
+- **Sessions are lost when the panel restarts.** Logging in opens a
+  session, which the browser keeps as a cookie that scripts in a page
+  cannot read (`HttpOnly`) and that is sent with nothing another site
+  causes (`SameSite=Strict`). The panel keeps its sessions in memory,
+  as it keeps nothing anywhere else: restarted or upgraded, it has
+  everyone log in again. A session also ends a week after it was last
+  used, and when **Log out** is chosen.
+- **Guessing is slowed, not ruled out.** The panel refuses to start
+  with a password shorter than 8 characters. After ten wrong passwords
+  within a minute it takes none, right or wrong, until the oldest of
+  them is a minute old: some 14,000 guesses a day at most, which a few
+  random words, or what a password manager generates, outlast by far,
+  and a common password does not. The panel cannot tell who is
+  guessing, so while someone guesses, nobody else can log in either;
+  those already logged in carry on. Each wrong password is logged by
+  the panel as refused.
+- **It is in the panel's environment.** Whoever can read the compose
+  file, or run `docker inspect` on the panel's container, reads the
+  password, though they control the host's Docker already. The panel
+  itself never writes it to its logs, at any `RUST_LOG` level, nor a
+  wrong guess at it, nor a session's cookie.
 
 ## The names the panel answers to
 
@@ -76,8 +137,11 @@ So the panel answers a request only when:
 Anything else is answered `403`, and logged by the panel as refused.
 
 This protects the people who can already reach the panel from the
-pages they visit. It is not a login: whoever can reach the panel's port
-can still use it, by its address.
+pages they visit. It is not a login: unless the panel is given
+[a password](#the-password), whoever can reach its port can still use
+it, by its address. Given one, the same check keeps the pages of other
+sites from guessing at it through the browser of someone who can reach
+the panel.
 
 ## Registration tokens
 

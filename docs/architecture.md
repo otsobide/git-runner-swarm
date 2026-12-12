@@ -60,7 +60,7 @@ application only on the domain, and the adapters on the application.
 | `swarm-docker`      | driven adapter: runtime        | `swarm-application`, `bollard`                 |
 | `swarm-memory`      | driven adapter: runtime        | `swarm-application`                            |
 | `swarm-github`      | driven adapter: runner image   | `swarm-application`                            |
-| `swarm-http`        | driving adapter: API, web      | `swarm-application`, `axum`, `tower-http`      |
+| `swarm-http`        | driving adapter: API, web      | `swarm-application`, `axum`, `tower-http`, `uuid` |
 | `swarm-server`      | composition root (the binary)  | all of the above, `tokio`, `tracing`           |
 
 ### `swarm-domain`: what a runner is
@@ -304,6 +304,35 @@ browser of someone who can reach the panel, from using the panel
 through a name of its own (see
 [security.md](security.md#the-names-the-panel-answers-to)).
 
+After that, when the panel is given a password, a request of the API
+is checked for whether it shows the password is known (`login.rs`).
+Every path under `/api` but `GET /api/health` and `/api/session` is
+answered only to a request carrying the cookie of a session, opened by
+logging in at `/api/session`, or the password itself as a bearer token;
+any other is answered `401`. The check is on the path's prefix, not on
+a list of endpoints, so an endpoint added to the API is guarded without
+knowing of it. The web panel's files are not guarded, the login form
+being among them.
+
+- **The password** is a `Password`, which `swarm-server` reads from
+  `GRS_PASSWORD`: at least 8 characters, with a `Debug` that shows no
+  value and nothing that hands it out. It is compared with a guess byte
+  by byte without stopping at the first that differs.
+- **Sessions** are a map in memory, from a token (two random UUIDs) to
+  when the session ends: a week after it was last used. There are a
+  hundred at most, the one used longest ago making room for a new one,
+  and none after a restart.
+- **The cookie** is `HttpOnly`, `SameSite=Strict`, and `Secure` when a
+  proxy says the request came over HTTPS; it is named for the port the
+  panel is reached on, and sent again once a day while its session is
+  used.
+- **Guesses** are counted across every request: after ten wrong
+  passwords within a minute, none is looked at until the oldest is a
+  minute old (`429`).
+
+What it protects, and what it leaves to a tunnel or a proxy, is in
+[security.md](security.md#the-password).
+
 ### `swarm-server`: the composition root
 
 The binary, `git-runner-swarm`. The only code that knows every adapter.
@@ -355,6 +384,9 @@ web/src/
   testing/fakeGateway.ts    an in-memory gateway for tests
   styles/                   tokens.css (colours, type, spacing) and base.css
   App.vue, main.ts          the page, and the one place the HTTP gateway is chosen
+  core/session.ts           what the API says of the session, and a gateway watched for its ending
+  state/useSession.ts       whether the panel asks for a password, and this browser is logged in
+  Entrance.vue              what main.ts mounts: the login form when one is due, App otherwise
 ```
 
 - **State.** `useRunners` polls the API every five seconds. When
@@ -378,6 +410,15 @@ web/src/
   words beside its lamp, which is hidden from screen readers; the form
   moves focus to the first field, closes on Escape and hands focus back;
   changes are announced; animations stop under reduced motion.
+- **Logging in.** `Entrance` asks the API about the session before
+  anything else, and shows `LoginForm` in the panel's place when a
+  password is asked for and this browser is not logged in. The session
+  is a cookie the server sets and the browser keeps: no code of the
+  panel's sees it. `App` is given its gateway through
+  `noticingSessionEnd`, which tells the session's state of any call the
+  API refuses with `401`. That is how a session ended by a restart
+  brings the form back within a poll, and why neither the panel's
+  state, nor a call added to the gateway, knows anything of sessions.
 
 ## The image
 
@@ -414,5 +455,9 @@ way (see [security.md](security.md)).
 - **A script for the official image.** GitHub's image is the one GitHub
   maintains and updates; giving it a command keeps it unmodified, rather
   than shipping and maintaining an image of the panel's own.
-- **No login.** The panel is meant for localhost, or behind a proxy that
-  authenticates; see [security.md](security.md).
+- **One password, kept nowhere.** The login is a password from the
+  panel's environment and sessions in its memory: no users, no store,
+  nothing to migrate, as with everything else the panel knows. The cost
+  is that everyone shares it, a restart logs everyone out, and it does
+  not stand in for TLS: the panel is still meant for localhost, or
+  behind a tunnel or a proxy; see [security.md](security.md).

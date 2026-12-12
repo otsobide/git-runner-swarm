@@ -82,6 +82,7 @@ Environment variables, each optional:
 | `GRS_RUNNER_GPUS`          | `/dev/dri`                              | The GPUs runners given the host's get: device paths, `nvidia`. |
 | `GRS_LISTEN`               | `0.0.0.0:8080`                          | The address the panel listens on, in its container.            |
 | `GRS_ALLOWED_HOSTS`        | none                                    | The names the panel is reached by, besides `localhost` and IP addresses. |
+| `GRS_PASSWORD`             | none                                    | The password the panel asks for, 8 characters or more. Without one, it asks for none. |
 | `RUST_LOG`                 | `info`                                  | How much the panel logs.                                       |
 
 Every setting, with recipes, is in the
@@ -90,11 +91,14 @@ Every setting, with recipes, is in the
 ## Before you expose it
 
 Whoever can reach the panel controls the host's Docker, which is root on
-the host, and the panel has no login yet. Publish its port on
-`127.0.0.1` only, as above, and reach it through an SSH tunnel, or put
-it behind a proxy that authenticates, and tell the panel the name it is
-then reached by (`GRS_ALLOWED_HOSTS`). The jobs of a runner given the
-host's Docker are as much root on the host. See the
+the host, and the panel asks for a password only when it is given one
+(`GRS_PASSWORD`). Publish its port on `127.0.0.1` only, as above, and
+reach it through an SSH tunnel, or put it behind a proxy that serves it
+over HTTPS, and tell the panel the name it is then reached by
+(`GRS_ALLOWED_HOSTS`). A password alone does not make it safe to
+publish: it is one password for everyone, and the panel speaks plain
+HTTP, so it crosses the network as it is typed. The jobs of a runner
+given the host's Docker are as much root on the host. See the
 [security guide](https://github.com/otsobide/git-runner-swarm/blob/main/docs/security.md).
 
 ## More

@@ -100,6 +100,18 @@ impl Server {
         self.child.wait().unwrap()
     }
 
+    /// Whether the server logs `text` before long: what it logs of a
+    /// request may be read a moment after the request is answered.
+    fn logs_soon(&self, text: &str) -> bool {
+        for _ in 0..100 {
+            if self.logged(text) {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+
     fn logged(&self, text: &str) -> bool {
         self.log
             .lock()
@@ -267,7 +279,7 @@ fn refuses_what_is_sent_to_a_name_it_is_not_served_as() {
 
     assert_eq!(status, 403);
     assert!(body.contains("not served as `rebound.example`"), "{body}");
-    assert!(server.logged("refused a request"));
+    assert!(server.logs_soon("refused a request"));
 }
 
 #[test]

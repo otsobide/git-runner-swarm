@@ -5,6 +5,8 @@ use swarm_domain::{
     Forge, ImageReference, LogLine, RegistrationToken, RunnerDefinition, RunnerLifecycle,
 };
 
+use crate::activity;
+
 /// GitHub's own runner image, `ghcr.io/actions/actions-runner`: the
 /// runner on Ubuntu, made for Actions Runner Controller.
 ///
@@ -125,15 +127,16 @@ impl RunnerImage for GitHubOfficialImage {
         }
     }
 
-    /// Not read yet: the runner's own words for it are not known here.
-    fn activity(&self, _log: &[LogLine]) -> RunnerActivity {
-        RunnerActivity::Untold
+    /// The image runs GitHub's own runner, which says when it takes a
+    /// job and when the job is done; the `activity` module reads it.
+    fn activity(&self, log: &[LogLine]) -> RunnerActivity {
+        activity::read(log)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use swarm_domain::{RunnerId, RunnerLabels, RunnerName, RunnerScope};
+    use swarm_domain::{JobName, LogStream, RunnerId, RunnerLabels, RunnerName, RunnerScope};
 
     use super::*;
 
@@ -230,5 +233,28 @@ mod tests {
 
         assert_eq!(variable(&spec, "RUNNER_EPHEMERAL").value(), "true");
         assert_eq!(spec.restart, RestartPolicy::Never);
+    }
+
+    #[test]
+    fn reads_the_job_its_runner_runs_in_what_the_runner_logged() {
+        let log = |lines: &[&str]| -> Vec<LogLine> {
+            lines
+                .iter()
+                .map(|line| LogLine::new(LogStream::Out, *line))
+                .collect()
+        };
+        let image = GitHubOfficialImage::default();
+
+        let waiting = image.activity(&log(&["2026-11-10 07:07:20Z: Listening for Jobs"]));
+        let working = image.activity(&log(&[
+            "2026-11-10 07:07:20Z: Listening for Jobs",
+            "2026-11-10 07:09:02Z: Running job: test (ubuntu-24.04, 22)",
+        ]));
+
+        assert_eq!(waiting, RunnerActivity::Idle);
+        assert_eq!(
+            working,
+            RunnerActivity::Running(Some(JobName::new("test (ubuntu-24.04, 22)").unwrap()))
+        );
     }
 }

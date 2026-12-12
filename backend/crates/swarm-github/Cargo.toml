@@ -1,6 +1,6 @@
 [package]
 name = "swarm-github"
-description = "Runner image adapters for GitHub Actions runners."
+description = "The adapters for GitHub: its runner image, and an account on it."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,8 +10,21 @@ publish.workspace = true
 swarm-application.workspace = true
 swarm-domain.workspace = true
 
+async-trait.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-rustls.workspace = true
+hyper-util.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["time"] }
+tracing.workspace = true
+
 [dev-dependencies]
+axum.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["net"] }
 
 [lints]
 workspace = true

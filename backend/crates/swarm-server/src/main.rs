@@ -114,7 +114,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         service,
         config.web_dir.as_deref(),
         config.allowed_hosts.clone(),
-        None,
+        config.password.clone(),
     )
     .layer(TraceLayer::new_for_http());
     if !config.allowed_hosts.is_empty() {
@@ -122,6 +122,9 @@ async fn run() -> Result<(), Box<dyn Error>> {
             names = %config.allowed_hosts,
             "the panel is served as these names, besides localhost and IP addresses"
         );
+    }
+    if config.password.is_some() {
+        tracing::info!("the panel asks for its password before it answers its API");
     }
 
     let listener = TcpListener::bind(config.listen).await?;

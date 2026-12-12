@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use swarm_docker::GpuDevices;
 use swarm_domain::{ImageReference, InvalidValue};
-use swarm_http::AllowedHosts;
+use swarm_http::{AllowedHosts, Password};
 use thiserror::Error;
 
 /// The address the panel listens on unless `GRS_LISTEN` says otherwise.
@@ -53,6 +53,9 @@ pub struct Config {
     /// `GRS_RUNNER_GPUS`: the GPUs runners given the host's are given,
     /// device files of the host and `nvidia`, comma-separated.
     pub runner_gpus: GpuDevices,
+    /// `GRS_PASSWORD`: the password the panel asks for before it answers
+    /// its API. Without one, it asks for none.
+    pub password: Option<Password>,
 }
 
 /// Where runners run.
@@ -78,6 +81,13 @@ pub enum ConfigError {
     InvalidImage {
         variable: &'static str,
         error: InvalidValue,
+    },
+
+    /// Said without the value, unlike the others: it is a password.
+    #[error("{variable} is shorter than {minimum} characters, which is too short for a password")]
+    TooShort {
+        variable: &'static str,
+        minimum: usize,
     },
 }
 
@@ -157,6 +167,17 @@ impl Config {
             expected: "device paths on the host or nvidia, comma-separated, such as /dev/dri",
         })?;
 
+        // Taken exactly as it is set, spaces and all, and only an empty
+        // one as not set: a password made of spaces is a poor one, but
+        // dropping it would leave open a panel that was meant to be shut.
+        let password = match lookup("GRS_PASSWORD").filter(|password| !password.is_empty()) {
+            None => None,
+            Some(password) => Some(Password::new(password).ok_or(ConfigError::TooShort {
+                variable: "GRS_PASSWORD",
+                minimum: Password::MIN_LENGTH,
+            })?),
+        };
+
         Ok(Self {
             listen,
             allowed_hosts,
@@ -166,6 +187,7 @@ impl Config {
             stop_timeout,
             runner_docker_socket,
             runner_gpus,
+            password,
         })
     }
 }
@@ -199,6 +221,7 @@ mod tests {
         assert_eq!(config.stop_timeout, 30);
         assert_eq!(config.runner_docker_socket, "/var/run/docker.sock");
         assert_eq!(config.runner_gpus.to_string(), "/dev/dri");
+        assert_eq!(config.password, None);
     }
 
     #[test]
@@ -212,6 +235,7 @@ mod tests {
             ("GRS_STOP_TIMEOUT", "60"),
             ("GRS_RUNNER_DOCKER_SOCKET", "/run/user/1000/docker.sock"),
             ("GRS_RUNNER_GPUS", "/dev/dri, /dev/kfd"),
+            ("GRS_PASSWORD", "correct horse"),
         ])
         .unwrap();
 
@@ -229,6 +253,7 @@ mod tests {
         assert_eq!(config.stop_timeout, 60);
         assert_eq!(config.runner_docker_socket, "/run/user/1000/docker.sock");
         assert_eq!(config.runner_gpus.to_string(), "/dev/dri,/dev/kfd");
+        assert_eq!(config.password, Password::new("correct horse"));
     }
 
     #[test]
@@ -252,9 +277,45 @@ mod tests {
             ("GRS_RUNNER_DOCKER_SOCKET", "docker.sock"),
             ("GRS_RUNNER_GPUS", "amd"),
             ("GRS_RUNNER_GPUS", ","),
+            ("GRS_PASSWORD", "hunter2"),
         ] {
             let error = config(&[(variable, value)]).unwrap_err();
             assert!(error.to_string().starts_with(variable), "{error}");
         }
+    }
+
+    #[test]
+    fn asks_for_no_password_when_it_is_set_to_nothing() {
+        let config = config(&[("GRS_PASSWORD", "")]).unwrap();
+
+        assert_eq!(config.password, None);
+    }
+
+    #[test]
+    fn takes_a_password_exactly_as_it_is_set() {
+        let config = config(&[("GRS_PASSWORD", " correct horse ")]).unwrap();
+
+        assert_eq!(config.password, Password::new(" correct horse "));
+        assert_ne!(config.password, Password::new("correct horse"));
+    }
+
+    #[test]
+    fn refuses_a_password_of_spaces_too_short_rather_than_run_with_none() {
+        let error = config(&[("GRS_PASSWORD", "   ")]).unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "GRS_PASSWORD is shorter than 8 characters, which is too short for a password"
+        );
+    }
+
+    #[test]
+    fn never_says_the_password_it_is_given() {
+        let refused = config(&[("GRS_PASSWORD", "hunter2")]).unwrap_err();
+        let taken = config(&[("GRS_PASSWORD", "correct horse")]).unwrap();
+
+        assert!(!refused.to_string().contains("hunter2"), "{refused}");
+        assert!(!format!("{refused:?}").contains("hunter2"), "{refused:?}");
+        assert!(!format!("{taken:?}").contains("correct horse"), "{taken:?}");
     }
 }

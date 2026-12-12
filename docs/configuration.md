@@ -14,6 +14,7 @@ with the repository's `compose.yaml`.
 | `GRS_STOP_TIMEOUT` | `30`                                    | Seconds a runner is given to stop cleanly before it is killed.   |
 | `GRS_RUNNER_DOCKER_SOCKET` | `/var/run/docker.sock`          | Where Docker's socket is on the host, for runners given Docker.  |
 | `GRS_RUNNER_GPUS`  | `/dev/dri`                              | The GPUs runners given the host's are given.                     |
+| `GRS_PASSWORD`     | none                                    | The password the panel asks for. Without one, it asks for none.  |
 | `DOCKER_HOST`      | the local socket                        | Where Docker is, as for the Docker CLI.                          |
 | `RUST_LOG`         | `info`                                  | How much the panel logs.                                         |
 
@@ -209,6 +210,51 @@ video as well as compute) with `NVIDIA_DRIVER_CAPABILITIES=all`.
 A host without a device the list names makes creating a runner given the
 GPUs fail, saying which; runners not given them are not affected. The
 panel says the list at start.
+
+## `GRS_PASSWORD`
+
+The password the panel asks for before it shows or does anything. None
+unless set (or set empty): the panel then asks nothing of anyone, and
+is used by whoever can reach it.
+
+```yaml
+# compose.override.yaml
+services:
+  panel:
+    environment:
+      GRS_PASSWORD: "a long password of your own"
+```
+
+At least 8 characters, or the panel stops at start, naming the variable
+and never its value:
+
+```
+2026-12-12T10:23:23.306469Z ERROR git_runner_swarm: GRS_PASSWORD is shorter than 8 characters, which is too short for a password
+```
+
+It is taken exactly as it is written, spaces included. In a Compose
+file, write a `$` in it as `$$`, or Compose takes what follows for a
+variable of its own. Make it long: a few random words, or what a
+password manager generates.
+
+With a password set:
+
+- the web panel shows a login form in its own place, then the panel to
+  who gives the password, with a **Log out** button;
+- the API answers `401` to everything but `GET /api/health`, which the
+  image's health check asks, and `/api/session`, where one logs in,
+  unless the request carries a session's cookie, or the password as a
+  bearer token, as a script sends it (see
+  [api.md](api.md#logging-in));
+- a browser stays logged in for a week after the panel was last used in
+  it, and until the panel restarts: sessions are kept in memory, so a
+  restart or an upgrade has everyone log in again;
+- changing the password takes a restart, and so logs everyone out.
+
+It is one password for everyone who uses the panel, sent over plain
+HTTP: what it protects, and why the panel still belongs on localhost or
+behind a proxy that serves HTTPS, is in
+[security.md](security.md#the-password).
 
 ## `DOCKER_HOST`
 

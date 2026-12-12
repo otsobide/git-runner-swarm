@@ -107,6 +107,56 @@ impl Server {
             .iter()
             .any(|line| line.contains(text))
     }
+
+    /// Sends a request with `headers` of its own, and answers its status,
+    /// the headers it was answered with, and the body: what logging in
+    /// takes, where a cookie is answered and then sent back.
+    fn send(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Option<&str>,
+    ) -> (u16, String, String) {
+        let mut stream = TcpStream::connect(&self.address).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut request = Vec::new();
+        write!(
+            request,
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
+            self.address
+        )
+        .unwrap();
+        for (name, value) in headers {
+            write!(request, "{name}: {value}\r\n").unwrap();
+        }
+        let body = body.unwrap_or("");
+        write!(
+            request,
+            "Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        stream.write_all(&request).unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        let status = response[9..12].parse().unwrap();
+        let (head, body) = response.split_once("\r\n\r\n").unwrap_or((&response, ""));
+        (status, head.to_owned(), body.to_owned())
+    }
+
+    /// Logs in with `password`, and answers the session's cookie as a
+    /// browser would send it back.
+    fn log_in(&self, password: &str) -> Option<String> {
+        let body = format!(r#"{{"password":"{password}"}}"#);
+        let (_, head, _) = self.send("POST", "/api/session", &[], Some(&body));
+        let cookie = head
+            .lines()
+            .find_map(|line| line.strip_prefix("set-cookie: "))?;
+        cookie.split(';').next().map(str::to_owned)
+    }
 }
 
 impl Drop for Server {
@@ -369,4 +419,111 @@ fn stops_cleanly_when_terminated() {
     thread::sleep(Duration::from_millis(100));
     assert!(server.logged("stopping"));
     assert!(server.logged("stopped"));
+}
+
+#[test]
+fn asks_for_the_password_it_is_told_before_it_answers_its_api() {
+    let server = Server::start(&[("GRS_PASSWORD", "correct horse")]);
+
+    let (refused, why) = server.request("GET", "/api/runners", None);
+    let (script, _, _) = server.send(
+        "GET",
+        "/api/runners",
+        &[("Authorization", "Bearer correct horse")],
+        None,
+    );
+    let cookie = server.log_in("correct horse").unwrap();
+    let (browser, _, _) = server.send("GET", "/api/runners", &[("Cookie", &cookie)], None);
+
+    assert_eq!(refused, 401);
+    assert!(why.contains("this panel asks for its password"), "{why}");
+    assert_eq!(script, 200);
+    assert!(cookie.starts_with("grs_session_"), "{cookie}");
+    assert_eq!(browser, 200);
+    assert!(server.logged("the panel asks for its password"));
+}
+
+#[test]
+fn asks_for_no_password_unless_it_is_told_one() {
+    let server = Server::start(&[("GRS_PASSWORD", "")]);
+
+    let (status, _) = server.request("GET", "/api/runners", None);
+    let (_, session) = server.request("GET", "/api/session", None);
+
+    assert_eq!(status, 200);
+    assert_eq!(session, r#"{"login":false,"authenticated":true}"#);
+    assert!(!server.logged("the panel asks for its password"));
+}
+
+#[test]
+fn says_a_panel_that_asks_for_a_password_is_healthy_without_giving_it() {
+    let server = Server::start(&[("GRS_PASSWORD", "correct horse")]);
+
+    let check = command(&[
+        ("GRS_LISTEN", &server.address),
+        ("GRS_PASSWORD", "correct horse"),
+    ])
+    .arg("healthcheck")
+    .output()
+    .unwrap();
+
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+}
+
+#[test]
+fn refuses_to_start_with_a_password_too_short_and_does_not_repeat_it() {
+    let (status, log) = refused(&[("GRS_PASSWORD", "hunter2")]);
+
+    assert_eq!(status.code(), Some(1));
+    assert!(
+        log.contains(
+            "GRS_PASSWORD is shorter than 8 characters, which is too short for a password"
+        ),
+        "{log}"
+    );
+    assert!(!log.contains("hunter2"), "{log}");
+}
+
+#[test]
+fn never_logs_the_password_or_a_session_however_much_it_is_told_to_log() {
+    let password = "NEVER-LOGGED-PASSWORD";
+    let guess = "NEVER-LOGGED-GUESS";
+    let server = Server::start(&[("GRS_PASSWORD", password), ("RUST_LOG", "trace")]);
+
+    // Everything a password or a session's token travels in: the form's
+    // body, a script's header, the cookie answered and the cookie sent.
+    assert_eq!(server.log_in(guess), None);
+    let cookie = server.log_in(password).unwrap();
+    let token = cookie.split_once('=').unwrap().1;
+    for authorization in [format!("Bearer {password}"), format!("Bearer {guess}")] {
+        server.send(
+            "GET",
+            "/api/runners",
+            &[("Authorization", &authorization)],
+            None,
+        );
+    }
+    let malformed = format!(r#"{{"password":"{password}","remember":true}}"#);
+    server.send("POST", "/api/session", &[], Some(&malformed));
+    let (listed, _, _) = server.send("GET", "/api/runners", &[("Cookie", &cookie)], None);
+    let (logged_out, _, _) = server.send("DELETE", "/api/session", &[("Cookie", &cookie)], None);
+    thread::sleep(Duration::from_millis(100));
+
+    assert_eq!((listed, logged_out), (200, 204));
+    assert!(server.logged("TRACE"), "it logged nothing at trace level");
+    assert!(
+        server.logged("refused a wrong password"),
+        "it did not log the wrong guesses at all"
+    );
+    for secret in [password, guess, token] {
+        assert!(
+            !server.logged(secret),
+            "{}",
+            server.log.lock().unwrap().join("\n")
+        );
+    }
 }

@@ -52,6 +52,28 @@ To try the panel without touching Docker, run it with
 `GRS_RUNTIME=memory`: runners are then kept in memory, nothing runs,
 and everything is forgotten when the panel stops.
 
+### Asking for a password
+
+The panel asks nothing of whoever reaches it, unless it is given a
+password, in [`GRS_PASSWORD`](configuration.md#grs_password):
+
+```yaml
+    environment:
+      GRS_PASSWORD: "a long password of your own"
+```
+
+It then shows a login form where the panel would be, and the panel
+once the password is typed. A browser stays logged in for a week after
+the panel was last used in it, or until **Log out**, at the top of the
+panel. Restarting or upgrading the panel logs everyone out, as it keeps
+its sessions nowhere but in memory: an open panel then shows the form
+again by itself, saying the session ended. A script sends the password
+with each request instead (see [api.md](api.md#logging-in)).
+
+It is one password for everyone who uses the panel, and by itself it
+does not make the panel safe to reach across a network: see
+[security.md](security.md#the-password).
+
 ### Upgrading and stopping it
 
 ```sh
@@ -464,6 +486,22 @@ points somewhere Docker is not. Check the `volumes` of
 **The panel exits at start, naming a variable.** That variable is set to
 something it cannot use; the message says what it expects. See
 [configuration.md](configuration.md).
+
+**The panel asks for the password again.** The session ended: the panel
+was not used in this browser for a week, or it was restarted or
+upgraded, which ends every session. Log in again.
+
+**The login form says *too many wrong passwords*.** Ten wrong passwords
+were given within a minute, in this form, by a script or by someone
+guessing, and the panel takes none, not even the right one, for as long
+as it says: a minute at most. If nobody you know was mistyping it, look
+at who can reach the panel ([security.md](security.md)); its logs have
+a line for each wrong password.
+
+**The password is forgotten.** It is where the panel was given it: the
+`environment` of its compose file, or `docker inspect --format
+'{{.Config.Env}}'` on its container. To change it, set another and run
+`docker compose up -d` again.
 
 ## Removing everything
 

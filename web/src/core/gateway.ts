@@ -1,4 +1,5 @@
 import type { LogLine, NewRunner, Runner, RunnerFilters, RunnerImage } from './runner'
+import type { Session } from './session'
 
 /**
  * Where the panel gets runners from, and sends what is done to them: the
@@ -14,6 +15,12 @@ export interface RunnersGateway {
   deleteRunner(id: string): Promise<void>
   /** The latest lines a runner logged, oldest first, `lines` of them at most. */
   runnerLogs(id: string, lines?: number): Promise<LogLine[]>
+  /** Whether the panel asks for a password, and whether this browser is logged in. */
+  session(): Promise<Session>
+  /** Logs this browser in. Fails, with status 401, when `password` is not the panel's. */
+  logIn(password: string): Promise<void>
+  /** Logs this browser out. */
+  logOut(): Promise<void>
 }
 
 /**

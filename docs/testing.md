@@ -56,12 +56,15 @@ Worth knowing about:
   the engine.
 - `swarm-http/tests/` drives the router with requests, against the
   in-memory runtime; `hosts.rs` there, with requests sent to names the
-  panel is not served as, and from pages of other sites.
+  panel is not served as, and from pages of other sites; `login.rs`,
+  a panel given a password, as a browser that logs in and a script that
+  sends the password ask it, and as someone guessing does.
 - `swarm-server/tests/server.rs` starts the binary as a process: that it
   reads its environment, refuses bad settings and an unreachable Docker,
   refuses what is sent to another name, checks a panel's health when
   run as `healthcheck`, stops cleanly on SIGTERM, and never logs a
-  runner's token.
+  runner's token, nor its own password, a wrong guess at it or a
+  session's cookie.
 
 ### The web panel
 
@@ -103,7 +106,10 @@ Before the tests, Playwright:
 2. builds the panel from the repository's `Dockerfile` and starts it with
    `e2e/compose.yaml` (Compose project `grs-e2e`, on
    `127.0.0.1:18090`), given the host's Docker and told to run GitHub
-   runners from the stand-in image.
+   runners from the stand-in image;
+3. starts a second panel from the same build beside it (`panel-locked`,
+   on `127.0.0.1:18091`), given a password and keeping its runners in
+   memory, for the tests of logging in.
 
 After them, it deletes the runners the tests created and stops the
 panel.
@@ -116,6 +122,7 @@ panel.
 | `statuses.spec.ts`    | A runner that cannot register, shown as one and stopped rather than restarted, and a runner finishing its one job. |
 | `persistence.spec.ts` | Runners outliving the panel: restarted, it finds them again.                                                      |
 | `logs.spec.ts`        | A runner's logs from its row: what its container wrote, kept current while open, and why a runner failed.         |
+| `login.spec.ts`       | A panel given a password: its API refused, and the login form shown, to who has not logged in; a wrong password; logging in, creating a runner and logging out; a script let in by the password; the form back once the panel was restarted. |
 
 **The stand-in runner image** is laid out like GitHub's (a `runner`
 user, `/home/runner`, `config.sh` and `run.sh`), so the panel's own
@@ -139,7 +146,7 @@ a Docker that also holds real runners.
 | Variable              | What it does                                                                                       |
 | --------------------- | -------------------------------------------------------------------------------------------------- |
 | `E2E_BROWSER_CHANNEL` | `chrome` to run the tests in an installed Google Chrome.                                            |
-| `E2E_BASE_URL`        | A panel already running, to test instead of starting one; the test that restarts the panel is skipped. |
+| `E2E_BASE_URL`        | A panel already running, to test instead of starting one; the test that restarts the panel is skipped, and those of logging in. |
 | `E2E_KEEP`            | `1` to leave the panel running afterwards (as `make test/e2e` does, for the contract test).         |
 
 On failure, Playwright keeps a trace of the failing test in

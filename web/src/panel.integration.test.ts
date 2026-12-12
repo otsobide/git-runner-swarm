@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import App from './App.vue'
 import { GatewayError } from './core/gateway'
+import Entrance from './Entrance.vue'
 import { POLL_EVERY_MS } from './state/useRunners'
 import { aRunner, FakeGateway } from './testing/fakeGateway'
 
@@ -229,6 +230,139 @@ describe('the panel', () => {
       expect(racks(wrapper)).toHaveLength(2)
 
       await vi.advanceTimersByTimeAsync(POLL_EVERY_MS)
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    })
+  })
+})
+
+describe('the panel behind a password', () => {
+  /** The panel as the browser loads it: whatever stands before it, then the panel itself. */
+  async function enter(gateway: FakeGateway) {
+    panel = mount(Entrance, { props: { gateway }, attachTo: document.body })
+    await flushPromises()
+    return panel
+  }
+
+  const lockedFleet = () => {
+    const gateway = fleet()
+    gateway.password = 'correct horse'
+    return gateway
+  }
+
+  async function logIn(wrapper: VueWrapper, password: string) {
+    await select(wrapper, 'Password').setValue(password)
+    await clickButton(wrapper, 'Log in')
+  }
+
+  it('asks for the password before it shows a runner, and shows them all to who gives it', async () => {
+    const wrapper = await enter(lockedFleet())
+    expect(wrapper.find('h2').text()).toBe('Log in')
+    expect(racks(wrapper)).toEqual([])
+    expect(document.activeElement).toBe(select(wrapper, 'Password').element)
+
+    await logIn(wrapper, 'correct horse')
+
+    expect(wrapper.find('input[type="password"]').exists()).toBe(false)
+    expect(racks(wrapper).map((rack) => rack.owner)).toEqual(['acme', 'otsobide'])
+    expect(wrapper.find('.counts').text()).toBe('3 running')
+  })
+
+  it('says a wrong password is wrong, and lets in who then gives the right one', async () => {
+    const wrapper = await enter(lockedFleet())
+
+    await logIn(wrapper, 'correct horsf')
+    expect(wrapper.find('[role="alert"]').text()).toBe('That is not the panel\'s password.')
+    expect(racks(wrapper)).toEqual([])
+    expect(document.activeElement).toBe(select(wrapper, 'Password').element)
+
+    await logIn(wrapper, 'correct horse')
+    expect(racks(wrapper)).toHaveLength(2)
+  })
+
+  it('works as ever once logged in', async () => {
+    const wrapper = await enter(lockedFleet())
+    await logIn(wrapper, 'correct horse')
+
+    await clickButton(wrapper, 'Stop', rowOf(wrapper, 'builder'))
+
+    expect(rowOf(wrapper, 'builder').textContent).toContain('Stopped')
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+  })
+
+  it('logs out from the masthead, and asks for the password again', async () => {
+    const gateway = lockedFleet()
+    const wrapper = await enter(gateway)
+    await logIn(wrapper, 'correct horse')
+
+    await clickButton(wrapper, 'Log out')
+
+    expect(gateway.loggedIn).toBe(false)
+    expect(wrapper.find('h2').text()).toBe('Log in')
+    expect(racks(wrapper)).toEqual([])
+    expect(wrapper.find('[role="status"]').exists()).toBe(false)
+    expect(document.activeElement).toBe(select(wrapper, 'Password').element)
+
+    await logIn(wrapper, 'correct horse')
+    expect(racks(wrapper)).toHaveLength(2)
+  })
+
+  it('offers no logging out of a panel that asks for no password', async () => {
+    const wrapper = await enter(fleet())
+
+    expect(racks(wrapper)).toHaveLength(2)
+    expect([...wrapper.element.querySelectorAll('button')].map((button) => button.textContent?.trim())).not.toContain(
+      'Log out',
+    )
+  })
+
+  describe('when the session ends', () => {
+    beforeEach(() => vi.useFakeTimers())
+    afterEach(() => vi.useRealTimers())
+
+    it('asks for the password again without a reload, and with no word of the server', async () => {
+      const gateway = lockedFleet()
+      const wrapper = await enter(gateway)
+      await logIn(wrapper, 'correct horse')
+      expect(racks(wrapper)).toHaveLength(2)
+
+      // The server was restarted, or the session left unused too long.
+      gateway.loggedIn = false
+      await vi.advanceTimersByTimeAsync(POLL_EVERY_MS)
+
+      expect(wrapper.find('h2').text()).toBe('Log in')
+      expect(wrapper.find('[role="status"]').text()).toBe('Your session ended. Log in again to carry on.')
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+      expect(racks(wrapper)).toEqual([])
+      expect(document.activeElement).toBe(select(wrapper, 'Password').element)
+
+      await logIn(wrapper, 'correct horse')
+      expect(racks(wrapper)).toHaveLength(2)
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    })
+
+    it('asks nothing of the server while the form is up', async () => {
+      const gateway = lockedFleet()
+      const wrapper = await enter(gateway)
+      await logIn(wrapper, 'correct horse')
+      gateway.loggedIn = false
+      await vi.advanceTimersByTimeAsync(POLL_EVERY_MS)
+      const asked = gateway.calls.length
+
+      await vi.advanceTimersByTimeAsync(POLL_EVERY_MS * 3)
+
+      expect(wrapper.find('h2').text()).toBe('Log in')
+      expect(gateway.calls).toHaveLength(asked)
+    })
+
+    it('asks for the password again when it is something done to a runner that finds it ended', async () => {
+      const gateway = lockedFleet()
+      const wrapper = await enter(gateway)
+      await logIn(wrapper, 'correct horse')
+
+      gateway.loggedIn = false
+      await clickButton(wrapper, 'Stop', rowOf(wrapper, 'builder'))
+
+      expect(wrapper.find('h2').text()).toBe('Log in')
       expect(wrapper.find('[role="alert"]').exists()).toBe(false)
     })
   })

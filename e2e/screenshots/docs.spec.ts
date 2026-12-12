@@ -26,6 +26,11 @@ async function showSamples(page: Page): Promise<void> {
     (url) => /^\/api\/runners\/[^/]+\/logs$/.test(url.pathname),
     (route) => route.fulfill({ json: { lines: sampleLog } }),
   )
+  // A panel that asks for no password, so the panel is what loads.
+  await page.route(
+    (url) => url.pathname === '/api/session',
+    (route) => route.fulfill({ json: { login: false, authenticated: true } }),
+  )
 }
 
 async function openPanel(page: Page): Promise<void> {

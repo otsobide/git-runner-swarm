@@ -181,4 +181,20 @@ describe.skipIf(api === undefined)('httpGateway against the API', () => {
   it('fails with not found for a runner that is not there', async () => {
     await expect(gateway.stopRunner('67e55044-10b1-426f-9247-bb680e5fe0c8')).rejects.toMatchObject({ status: 404 })
   })
+
+  // The panel these tests are given asks for no password, or its runners
+  // could not be asked for above: a panel that asks for one is held to
+  // the same shapes by the end-to-end tests, in a browser that keeps its
+  // cookie.
+  it('says whether it asks for a password in the shape the panel reads', async () => {
+    const session = await gateway.session()
+
+    expect(Object.keys(session).sort()).toEqual(['authenticated', 'login'])
+    expect(session).toEqual({ login: false, authenticated: true })
+  })
+
+  it('logs in and out of a panel that asks for no password, answering nothing', async () => {
+    await expect(gateway.logIn('whatever is typed')).resolves.toBeUndefined()
+    await expect(gateway.logOut()).resolves.toBeUndefined()
+  })
 })

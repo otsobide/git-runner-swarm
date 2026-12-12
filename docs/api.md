@@ -1,8 +1,10 @@
 # The API
 
 Everything the web panel does, it does through a JSON API under `/api`,
-which scripts can use too. It has no authentication, like the panel
-itself: see [security.md](security.md) before exposing it.
+which scripts can use too. Like the panel itself, it asks for a
+password only when the panel is given one: see
+[Logging in](#logging-in), and [security.md](security.md) before
+exposing it.
 
 Bodies are JSON (`Content-Type: application/json`). Unknown fields, in
 a body or a query, are refused rather than ignored, so a typo fails
@@ -24,6 +26,86 @@ using the panel's address, as the examples here do, needs nothing more.
 | `POST /api/runners/{id}/stop`  | Stops a runner.                                  | `200`, a runner  |
 | `DELETE /api/runners/{id}`     | Deletes a runner.                                | `204`, no body   |
 | `GET /api/runners/{id}/logs`   | The latest lines a runner logged.                | `200`            |
+| `GET /api/session`             | Whether a password is asked for, and was given.  | `200`            |
+| `POST /api/session`            | Logs in, and sets the session's cookie.          | `204`, no body   |
+| `DELETE /api/session`          | Logs out.                                        | `204`, no body   |
+
+## Logging in
+
+A panel given no password asks nothing of a request, and this section
+can be skipped. A panel given one
+([`GRS_PASSWORD`](configuration.md#grs_password)) answers `401` to every
+request under `/api`, whatever its path, unless the request shows the
+password is known:
+
+```json
+{"error": "this panel asks for its password: log in, or send it as `Authorization: Bearer`"}
+```
+
+Two endpoints are answered to anyone: `GET /api/health`, and
+`/api/session`.
+
+**A script** sends the password with each request, as a bearer token,
+and needs nothing else:
+
+```sh
+curl -H "Authorization: Bearer $GRS_PASSWORD" http://localhost:8080/api/runners
+```
+
+**A browser** logs in once, as the web panel's form does, and is given
+a session to carry:
+
+```sh
+curl -i -X POST http://localhost:8080/api/session \
+  -H 'Content-Type: application/json' \
+  -d '{"password": "<the password>"}'
+```
+
+```
+HTTP/1.1 204 No Content
+set-cookie: grs_session_8080=3f6c…e9a1; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800
+```
+
+The cookie names the session, and a request that carries it is answered
+as one from someone logged in.
+
+- It is named for the port the panel is reached on (`grs_session`
+  alone when the address says none). A browser keeps one set of cookies
+  for a host, whatever the port, and two panels on one host, behind two
+  SSH tunnels for one, would otherwise take each other's.
+- It is also `Secure` when a proxy says the request came over HTTPS,
+  with `X-Forwarded-Proto: https`.
+- The session ends a week after it was last used. While it is used, the
+  cookie is sent again once a day, with a week ahead of it.
+- Sessions are kept in memory: restarting the panel ends them all, and
+  a browser's requests are `401` again until it logs in.
+
+`GET /api/session` says whether a panel asks for a password, and
+whether the request is let in. It is what the web panel asks first, to
+know whether to show its login form:
+
+```json
+{"login": true, "authenticated": false}
+```
+
+| Field           | Type    | What it is                                                                                                   |
+| --------------- | ------- | ------------------------------------------------------------------------------------------------------------ |
+| `login`         | boolean | Whether the panel asks for a password.                                                                       |
+| `authenticated` | boolean | Whether this request may use the rest of the API: it carries a session's cookie or the password, or the panel asks for none. |
+
+`POST /api/session` takes `{"password": "…"}` and nothing else. It
+answers `204` with the cookie; `401`, and no cookie, when the password
+is wrong; and `204` with no cookie when the panel asks for no password,
+whatever it is sent.
+
+`DELETE /api/session` ends the session the request's cookie names,
+clears the cookie, and answers `204`, logged in or not.
+
+After ten wrong passwords within a minute, from the form and from
+scripts together, the panel takes no password, right or wrong, until
+the oldest of them is a minute old. It answers `429` meanwhile, with the
+seconds left in `Retry-After`. Requests carrying a session's cookie are
+answered all the while.
 
 ## A runner
 
@@ -267,10 +349,12 @@ name`, `registration token`, `label`, `lifecycle`, `CPU limit`,
 | Status | When                                                                                        |
 | ------ | ------------------------------------------------------------------------------------------- |
 | `400`  | The body or the query is not what the endpoint takes: not JSON, or a missing or unknown field. |
+| `401`  | The panel asks for a password, and the request carries no session's cookie and no password, or a wrong password. |
 | `403`  | The request was sent to a name the panel is not served as, or by a page of another site.    |
 | `404`  | No runner has that id, or no endpoint has that path.                                        |
 | `409`  | Another runner already has that name for that URL.                                          |
 | `422`  | A value is invalid, or names an image that does not exist or serves another forge.         |
+| `429`  | Too many wrong passwords were given lately; `Retry-After` says how many seconds until one is taken again. |
 | `502`  | Docker refused: the image could not be pulled, or the container not created or started.     |
 | `503`  | Docker cannot be reached.                                                                   |
 
@@ -278,6 +362,8 @@ Some answers, as the server gives them:
 
 ```
 400  {"error": "Failed to deserialize the JSON body into the target type: colour: unknown field `colour`, expected one of `forge`, `url`, `name`, `token`, `labels`, `lifecycle`, `image` at line 1 column 63"}
+401  {"error": "this panel asks for its password: log in, or send it as `Authorization: Bearer`"}
+401  {"error": "that is not the panel's password"}
 403  {"error": "this panel is not served as `runners.example.com`; to reach it by that name, list the name in GRS_ALLOWED_HOSTS"}
 404  {"error": "there is no runner 00000000-0000-4000-8000-000000000000"}
 409  {"error": "a runner named GPU-1 already serves https://github.com/lumen-labs/inference", "field": "runner name"}
@@ -285,6 +371,7 @@ Some answers, as the server gives them:
 422  {"error": "invalid runner name: ` ` is not allowed; only letters, digits, `-`, `_` and `.` are", "field": "runner name"}
 422  {"error": "there is no runner image `gitea`", "field": "image"}
 422  {"error": "invalid status: `asleep` is not a runner status", "field": "status"}
+429  {"error": "too many wrong passwords; none is taken for the next 42 seconds"}
 ```
 
 Paths under `/api` that name no endpoint are answered in JSON too

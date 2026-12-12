@@ -27,7 +27,7 @@ fn panel() -> (Router, TempDir) {
         RunnerImages::default(),
     ));
     (
-        swarm_http::router(service, Some(web.path()), AllowedHosts::default()),
+        swarm_http::router(service, Some(web.path()), AllowedHosts::default(), None),
         web,
     )
 }

@@ -1,6 +1,7 @@
 //! Which requests the panel answers, by the names they carry.
 //!
-//! The panel has no login. What keeps it to the people meant to use it is
+//! Unless it is given a password (`login.rs`), the panel has no login.
+//! What keeps it to the people meant to use it is
 //! where it listens: its own host alone, unless it is opened wider. That
 //! does not keep out a page open in the browser of one of those people. A
 //! site can point a name of its own at the panel's address (DNS

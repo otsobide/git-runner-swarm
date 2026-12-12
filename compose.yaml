@@ -13,9 +13,10 @@ services:
     image: otsobide/git-runner-swarm:latest
     restart: unless-stopped
     ports:
-      # The panel has no login yet, and whoever reaches it controls the
-      # host's Docker, so it listens on this host alone. Put it behind a
-      # proxy that authenticates before opening it any wider.
+      # Whoever reaches the panel controls the host's Docker, and it asks
+      # for a password only when given one (GRS_PASSWORD, below), sent
+      # over plain HTTP. So it listens on this host alone: put it behind
+      # a proxy that serves HTTPS before opening it any wider.
       - "127.0.0.1:8080:8080"
     volumes:
       # What lets the panel create, start, stop and delete runners.
@@ -30,3 +31,7 @@ services:
       # GRS_GITHUB_IMAGE: ghcr.io/actions/actions-runner:2.338.2
       # Seconds a runner is given to stop cleanly before it is killed:
       # GRS_STOP_TIMEOUT: "30"
+      # A password the panel asks for before it shows or does anything:
+      # 8 characters at least, a $ in it written $$. Without one, it asks
+      # for none:
+      # GRS_PASSWORD: "a long password of your own"

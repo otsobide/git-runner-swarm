@@ -147,4 +147,40 @@ describe('httpGateway', () => {
 
     await expect(api.listImages()).rejects.toMatchObject({ status: null })
   })
+
+  it('asks whether the panel asks for a password, and whether this browser is logged in', async () => {
+    const { gateway: api, calls } = gateway(() => json({ login: true, authenticated: false }))
+
+    expect(await api.session()).toEqual({ login: true, authenticated: false })
+
+    expect(calls.map((call) => `${call.method} ${call.url}`)).toEqual(['GET /api/session'])
+  })
+
+  it('logs in by posting the password, and out by deleting the session', async () => {
+    const { gateway: api, calls } = gateway(() => new Response(null, { status: 204 }))
+
+    await expect(api.logIn('correct horse')).resolves.toBeUndefined()
+    await expect(api.logOut()).resolves.toBeUndefined()
+
+    expect(calls).toEqual([
+      {
+        url: '/api/session',
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: { password: 'correct horse' },
+      },
+      { url: '/api/session', method: 'DELETE', headers: { Accept: 'application/json' }, body: undefined },
+    ])
+  })
+
+  it('fails with the API’s reason and a 401 for a wrong password, or for want of a session', async () => {
+    const { gateway: api } = gateway(() => json({ error: 'that is not the panel\'s password' }, 401))
+
+    await expect(api.logIn('correct horsf')).rejects.toMatchObject({
+      message: 'that is not the panel\'s password',
+      status: 401,
+      field: null,
+    })
+    await expect(api.listRunners()).rejects.toBeInstanceOf(GatewayError)
+  })
 })

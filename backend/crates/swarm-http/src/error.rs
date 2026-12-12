@@ -1,5 +1,5 @@
 use axum::Json;
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use swarm_application::RunnerError;
@@ -24,6 +24,14 @@ pub(crate) enum ApiError {
     Refused(String),
     /// A use case that could not be carried out.
     Runner(RunnerError),
+    /// A request the panel asks a password for, which shows neither a
+    /// session nor the password.
+    NotLoggedIn,
+    /// A password that is not the panel's.
+    WrongPassword,
+    /// A password not even looked at, after too many wrong ones, and the
+    /// seconds until one is again.
+    TooManyGuesses(u64),
 }
 
 #[derive(Serialize)]
@@ -55,6 +63,8 @@ impl ApiError {
                     RuntimeError::ImageUnavailable { .. } | RuntimeError::Failed(_),
                 ) => StatusCode::BAD_GATEWAY,
             },
+            ApiError::NotLoggedIn | ApiError::WrongPassword => StatusCode::UNAUTHORIZED,
+            ApiError::TooManyGuesses(_) => StatusCode::TOO_MANY_REQUESTS,
         }
     }
 
@@ -78,6 +88,14 @@ impl ApiError {
             ApiError::NoSuchRunner(id) => format!("there is no runner {id}"),
             ApiError::NoSuchEndpoint => "there is no such endpoint".to_owned(),
             ApiError::Runner(error) => error.to_string(),
+            ApiError::NotLoggedIn => {
+                "this panel asks for its password: log in, or send it as `Authorization: Bearer`"
+                    .to_owned()
+            }
+            ApiError::WrongPassword => "that is not the panel's password".to_owned(),
+            ApiError::TooManyGuesses(seconds) => {
+                format!("too many wrong passwords; none is taken for the next {seconds} seconds")
+            }
         }
     }
 }
@@ -104,7 +122,23 @@ impl IntoResponse for ApiError {
         if status.is_server_error() {
             tracing::warn!(status = status.as_u16(), "{}", body.error);
         }
-        (status, Json(body)).into_response()
+        let mut response = (status, Json(body)).into_response();
+        // How to be let in, and when to try again, where a client looks
+        // for them.
+        match self {
+            ApiError::NotLoggedIn | ApiError::WrongPassword => {
+                response
+                    .headers_mut()
+                    .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+            }
+            ApiError::TooManyGuesses(seconds) => {
+                response
+                    .headers_mut()
+                    .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
+            }
+            _ => {}
+        }
+        response
     }
 }
 
@@ -209,5 +243,33 @@ mod tests {
         let body = body(ApiError::NoSuchEndpoint).await;
 
         assert_eq!(body, json!({ "error": "there is no such endpoint" }));
+    }
+
+    #[test]
+    fn answers_a_request_that_must_log_in_as_unauthorized() {
+        assert_eq!(status(ApiError::NotLoggedIn), StatusCode::UNAUTHORIZED);
+        assert_eq!(status(ApiError::WrongPassword), StatusCode::UNAUTHORIZED);
+    }
+
+    #[test]
+    fn says_how_to_be_let_in_and_when_to_try_again() {
+        let unauthorized = ApiError::NotLoggedIn.into_response();
+        let too_many = ApiError::TooManyGuesses(42).into_response();
+
+        assert_eq!(unauthorized.headers()[header::WWW_AUTHENTICATE], "Bearer");
+        assert_eq!(too_many.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(too_many.headers()[header::RETRY_AFTER], "42");
+    }
+
+    #[tokio::test]
+    async fn says_a_wrong_password_is_wrong_and_nothing_of_the_right_one() {
+        assert_eq!(
+            body(ApiError::WrongPassword).await,
+            json!({ "error": "that is not the panel's password" })
+        );
+        assert_eq!(
+            body(ApiError::TooManyGuesses(42)).await,
+            json!({ "error": "too many wrong passwords; none is taken for the next 42 seconds" })
+        );
     }
 }

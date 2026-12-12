@@ -28,6 +28,8 @@ and which are failing, and start, stop or delete them.
 - **Runs as one small container** (about 54 MB, for amd64 and arm64): a
   Rust backend and a Vue panel, given the host's Docker socket. Light
   and dark mode, on a desktop or a phone.
+- **Asks for a password**, when it is given one: a login for the panel,
+  and the same password for scripts that use its API.
 
 ## Quick start
 
@@ -60,10 +62,13 @@ The runner registers with GitHub as its container starts, and shows as
 ## Before you expose it
 
 Whoever can reach the panel controls the host's Docker, which is root
-on the host, and the panel has no login yet. `compose.yaml` publishes it
-on localhost only: reach it through an SSH tunnel, or put it behind a
-proxy that authenticates, and tell the panel the name it is then
-reached by (`GRS_ALLOWED_HOSTS`). The jobs of a runner given the host's Docker
+on the host, and the panel asks for a password only when it is given
+one (`GRS_PASSWORD`). `compose.yaml` publishes it on localhost only:
+reach it through an SSH tunnel, or put it behind a proxy that serves it
+over HTTPS, and tell the panel the name it is then reached by
+(`GRS_ALLOWED_HOSTS`). A password alone does not make it safe to
+publish: the panel speaks plain HTTP, and the password crosses the
+network as it is typed. The jobs of a runner given the host's Docker
 are as much root on the host. See [security](docs/security.md), also
 for what self-hosted runners mean for public repositories.
 
@@ -75,8 +80,8 @@ Using it:
   statuses, troubleshooting.
 - [Configuration](docs/configuration.md): every setting; pinning or
   customizing the runner image.
-- [Security](docs/security.md): keeping the panel private, tokens,
-  public repositories.
+- [Security](docs/security.md): keeping the panel private, the
+  password, tokens, public repositories.
 - [API](docs/api.md): the JSON API, for scripts.
 
 Working on it:
@@ -93,6 +98,8 @@ planned, as adapters of their own. Known limitations:
 
 - Deleting a runner does not remove it from GitHub's list: GitHub drops
   it, offline, after a while, or it can be removed by hand.
-- There is no login.
+- The login is one password shared by everyone who uses the panel, not
+  accounts, and the panel serves plain HTTP: beyond localhost, it
+  still belongs behind a tunnel or a proxy that serves HTTPS.
 
 What changed in each release is in the [changelog](CHANGELOG.md).

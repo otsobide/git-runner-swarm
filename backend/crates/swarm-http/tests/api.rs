@@ -43,7 +43,7 @@ fn router(runtime: Arc<dyn RunnerRuntime>) -> Router {
     let images =
         RunnerImages::new([Arc::new(GitHubOfficialImage::default()) as Arc<dyn RunnerImage>]);
     let service = Arc::new(RunnerService::new(runtime, images));
-    swarm_http::router(service, None, AllowedHosts::default())
+    swarm_http::router(service, None, AllowedHosts::default(), None)
 }
 
 /// An engine that is down: whatever it is asked, it cannot be reached.

@@ -11,7 +11,9 @@ use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use serde_json::{Value, json};
 use swarm_application::ports::{LaunchSpec, RunnerImage, RunnerRuntime, RuntimeError};
 use swarm_application::{RunnerImages, RunnerService};
-use swarm_domain::{ImageReference, LogLine, LogTail, Runner, RunnerDefinition, RunnerId};
+use swarm_domain::{
+    ImageReference, LogLine, LogStream, LogTail, Runner, RunnerDefinition, RunnerId,
+};
 use swarm_github::GitHubOfficialImage;
 use swarm_http::AllowedHosts;
 use swarm_memory::InMemoryRuntime;
@@ -89,6 +91,87 @@ impl RunnerRuntime for EngineDown {
 
     async fn logs(&self, _: RunnerId, _: LogTail) -> Result<Vec<LogLine>, RuntimeError> {
         down()
+    }
+}
+
+/// An engine that keeps runners in memory, where nothing runs and nothing
+/// is logged, and answers for the log of each what it is told to: the
+/// lines in `log`, as GitHub's runner writes them, or, with none, that
+/// the log cannot be read.
+struct Logging {
+    runners: InMemoryRuntime,
+    log: Option<Vec<&'static str>>,
+}
+
+/// A panel whose runners have each written `log`.
+fn panel_of_runners_that_logged(log: &[&'static str]) -> Panel {
+    panel_logging(Some(log.to_vec()))
+}
+
+/// A panel on an engine that fails to read any runner's log.
+fn panel_of_runners_whose_logs_cannot_be_read() -> Panel {
+    panel_logging(None)
+}
+
+fn panel_logging(log: Option<Vec<&'static str>>) -> Panel {
+    let runtime = Arc::new(Logging {
+        runners: InMemoryRuntime::new(),
+        log,
+    });
+    Panel {
+        router: router(runtime),
+        runtime: Arc::new(InMemoryRuntime::new()),
+    }
+}
+
+#[async_trait]
+impl RunnerRuntime for Logging {
+    async fn ping(&self) -> Result<(), RuntimeError> {
+        self.runners.ping().await
+    }
+
+    async fn ensure_image(&self, image: &ImageReference) -> Result<(), RuntimeError> {
+        self.runners.ensure_image(image).await
+    }
+
+    async fn launch(
+        &self,
+        runner: &RunnerDefinition,
+        spec: &LaunchSpec,
+    ) -> Result<Runner, RuntimeError> {
+        self.runners.launch(runner, spec).await
+    }
+
+    async fn list(&self) -> Result<Vec<Runner>, RuntimeError> {
+        self.runners.list().await
+    }
+
+    async fn find(&self, id: RunnerId) -> Result<Option<Runner>, RuntimeError> {
+        self.runners.find(id).await
+    }
+
+    async fn start(&self, id: RunnerId) -> Result<(), RuntimeError> {
+        self.runners.start(id).await
+    }
+
+    async fn stop(&self, id: RunnerId) -> Result<(), RuntimeError> {
+        self.runners.stop(id).await
+    }
+
+    async fn remove(&self, id: RunnerId) -> Result<(), RuntimeError> {
+        self.runners.remove(id).await
+    }
+
+    async fn logs(&self, id: RunnerId, tail: LogTail) -> Result<Vec<LogLine>, RuntimeError> {
+        self.runners.logs(id, tail).await?;
+        let Some(log) = &self.log else {
+            return Err(RuntimeError::Failed("the log is gone".to_owned()));
+        };
+        let from = log.len().saturating_sub(tail.lines() as usize);
+        Ok(log[from..]
+            .iter()
+            .map(|line| LogLine::new(LogStream::Out, *line))
+            .collect())
     }
 }
 
@@ -515,6 +598,90 @@ async fn answers_a_runners_log_and_refuses_to_read_too_much_of_it() {
     assert_eq!(too_much.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(too_much.body["field"], "lines");
     assert_eq!(unknown.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn answers_the_job_a_runner_says_it_is_running() {
+    let panel = panel_of_runners_that_logged(&[
+        "√ Connected to GitHub",
+        "Current runner version: '2.338.2'",
+        "2026-11-10 07:07:20Z: Listening for Jobs",
+        "2026-11-10 07:09:02Z: Running job: test (ubuntu-24.04, 22)",
+    ]);
+    let created = panel
+        .created("https://github.com/otsobide/mindweaver", "builder")
+        .await;
+    let uri = format!("/api/runners/{}", created["id"].as_str().unwrap());
+
+    let listed = panel.get("/api/runners").await;
+    let shown = panel.get(&uri).await;
+    let stopped = panel.post(&format!("{uri}/stop"), None).await;
+    let started = panel.post(&format!("{uri}/start"), None).await;
+
+    assert_eq!(listed.body[0]["busy"], true);
+    assert_eq!(listed.body[0]["job"], "test (ubuntu-24.04, 22)");
+    assert_eq!(shown.body["busy"], true);
+    assert_eq!(shown.body["job"], "test (ubuntu-24.04, 22)");
+    assert_eq!(stopped.body["busy"], false);
+    assert_eq!(stopped.body["job"], Value::Null);
+    assert_eq!(started.body["busy"], true);
+    assert_eq!(started.body["job"], "test (ubuntu-24.04, 22)");
+}
+
+#[tokio::test]
+async fn answers_a_runner_seen_at_a_job_it_named_out_of_sight_as_busy_without_a_job() {
+    // A runner that prints its diagnostic log, as GitHub's image has it
+    // do: the worker's lines, and none in sight that names the job.
+    let panel = panel_of_runners_that_logged(&[
+        "[WORKER 2026-11-10 07:09:12Z INFO HostContext] Well known directory 'Work': '/home/runner/_work'",
+        "[RUNNER 2026-11-10 07:10:02Z INFO JobDispatcher] Successfully renew job 4f0c, job is valid till 11/10/2026 07:20:02",
+        "[WORKER 2026-11-10 07:10:12Z INFO HostContext] Well known directory 'Work': '/home/runner/_work'",
+    ]);
+    panel
+        .created("https://github.com/otsobide/mindweaver", "builder")
+        .await;
+
+    let listed = panel.get("/api/runners").await;
+
+    assert_eq!(listed.body[0]["busy"], true);
+    assert_eq!(listed.body[0]["job"], Value::Null);
+}
+
+#[tokio::test]
+async fn answers_no_job_for_a_runner_that_says_it_is_done_with_its_last_or_says_nothing() {
+    let done = panel_of_runners_that_logged(&[
+        "2026-11-10 07:07:20Z: Listening for Jobs",
+        "2026-11-10 07:09:02Z: Running job: build",
+        "2026-11-10 07:11:47Z: Job build completed with result: Succeeded",
+    ]);
+    let silent = panel();
+
+    for panel in [done, silent] {
+        let created = panel
+            .created("https://github.com/otsobide/mindweaver", "builder")
+            .await;
+        let listed = panel.get("/api/runners").await;
+
+        assert_eq!(created["busy"], false);
+        assert_eq!(created["job"], Value::Null);
+        assert_eq!(listed.body[0]["busy"], false);
+        assert_eq!(listed.body[0]["job"], Value::Null);
+    }
+}
+
+#[tokio::test]
+async fn lists_the_runners_though_their_logs_cannot_be_read() {
+    let panel = panel_of_runners_whose_logs_cannot_be_read();
+    panel
+        .created("https://github.com/otsobide/mindweaver", "builder")
+        .await;
+
+    let listed = panel.get("/api/runners").await;
+
+    assert_eq!(listed.status, StatusCode::OK);
+    assert_eq!(listed.body[0]["name"], "builder");
+    assert_eq!(listed.body[0]["busy"], false);
+    assert_eq!(listed.body[0]["job"], Value::Null);
 }
 
 #[tokio::test]

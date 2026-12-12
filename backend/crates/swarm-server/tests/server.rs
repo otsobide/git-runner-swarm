@@ -601,3 +601,57 @@ fn never_logs_its_github_token_nor_the_tokens_github_issues_it() {
         );
     }
 }
+
+#[test]
+fn replaces_a_runner_done_with_its_job_with_no_one_asking() {
+    let github = GitHub::start();
+    let server = Server::start(&[
+        ("GRS_GITHUB_TOKEN", "ghp_THE0PANELS0OWN0TOKEN"),
+        ("GRS_GITHUB_API", &github.address),
+    ]);
+    let runner = r#"{"url":"https://github.com/otsobide/mindweaver","name":"pool-1","lifecycle":"ephemeral","replace":true}"#;
+    let (created, body) = server.request("POST", "/api/runners", Some(runner));
+    assert_eq!(created, 201, "{body}");
+    let first = id_in(&body);
+
+    // Kept in memory, a runner runs nothing and so never finishes a job
+    // of its own: stopped, it has exited with 0, as one that did.
+    let (stopped, _) = server.request("POST", &format!("/api/runners/{first}/stop"), None);
+    assert_eq!(stopped, 200);
+
+    // Nothing is asked of the panel's API meanwhile but what there is.
+    let replaced = (0..150).find_map(|_| {
+        thread::sleep(Duration::from_millis(100));
+        let (_, listed) = server.request("GET", "/api/runners", None);
+        (listed.matches(r#""id":""#).count() == 1 && id_in(&listed) != first).then_some(listed)
+    });
+
+    let replaced = replaced.expect("the runner was not replaced within 15 seconds");
+    assert!(replaced.contains(r#""name":"pool-1""#), "{replaced}");
+    assert!(replaced.contains(r#""status":"running""#), "{replaced}");
+    assert!(replaced.contains(r#""replace":true"#), "{replaced}");
+    let tokens = github
+        .asked()
+        .iter()
+        .filter(|asked| asked.starts_with("POST "))
+        .count();
+    assert_eq!(tokens, 2, "{:?}", github.asked());
+    assert!(server.logged("replaced a runner that finished its job"));
+}
+
+#[test]
+fn stops_cleanly_when_terminated_with_an_account_on_github() {
+    let github = GitHub::start();
+    let mut server = Server::start(&[
+        ("GRS_GITHUB_TOKEN", "ghp_THE0PANELS0OWN0TOKEN"),
+        ("GRS_GITHUB_API", &github.address),
+    ]);
+    assert_eq!(server.request("GET", "/api/health", None).0, 200);
+
+    let status = server.terminate();
+
+    assert!(status.success(), "{status}");
+    thread::sleep(Duration::from_millis(100));
+    assert!(server.logged("stopped"));
+    assert!(!server.logged("stopped while setting runners right"));
+}

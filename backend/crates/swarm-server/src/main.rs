@@ -15,6 +15,7 @@ use std::error::Error;
 use std::io::IsTerminal;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use swarm_application::ports::{ForgeAccount, RunnerImage, RunnerRuntime};
 use swarm_application::{RunnerImages, RunnerService};
@@ -22,6 +23,8 @@ use swarm_docker::{DockerRuntime, EngineSocket, local_socket, socket_group};
 use swarm_github::{GitHubOfficialImage, GitHubTokenAccount};
 use swarm_memory::InMemoryRuntime;
 use tokio::net::TcpListener;
+use tokio::sync::watch;
+use tokio::time::MissedTickBehavior;
 use tower_http::trace::TraceLayer;
 use tracing_subscriber::EnvFilter;
 
@@ -106,6 +109,18 @@ fn log_filter() -> EnvFilter {
         )
 }
 
+/// How often the panel sets right what runners have done on their own:
+/// replaces those done with their job, and stops those restarted after
+/// they could not register. Often enough for a replaced runner to be
+/// back before the next job is likely to want it, and seldom enough to
+/// cost Docker a list of its containers and nothing more.
+const RECONCILE_EVERY: Duration = Duration::from_secs(10);
+
+/// How long the panel, asked to stop, waits for what it is setting right
+/// to be done: a runner being replaced is better launched and removed
+/// than left half done, but `docker stop` waits ten seconds and no more.
+const RECONCILE_STOPS_WITHIN: Duration = Duration::from_secs(5);
+
 async fn run() -> Result<(), Box<dyn Error>> {
     let config = Config::from_lookup(|name| std::env::var(name).ok())?;
 
@@ -115,7 +130,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         None => service,
     });
     let router = swarm_http::router(
-        service,
+        service.clone(),
         config.web_dir.as_deref(),
         config.allowed_hosts.clone(),
     )
@@ -129,11 +144,60 @@ async fn run() -> Result<(), Box<dyn Error>> {
 
     let listener = TcpListener::bind(config.listen).await?;
     tracing::info!(address = %listener.local_addr()?, "serving the panel");
+    let (stop, stopping) = watch::channel(false);
+    let reconciling = tokio::spawn(reconcile(service, stopping));
     axum::serve(listener, router)
-        .with_graceful_shutdown(shutdown())
+        .with_graceful_shutdown(async move {
+            shutdown().await;
+            // Dropped or sent, the reconciling ends: nothing more to tell.
+            let _ = stop.send(true);
+        })
         .await?;
+    if tokio::time::timeout(RECONCILE_STOPS_WITHIN, reconciling)
+        .await
+        .is_err()
+    {
+        tracing::warn!(
+            "stopped while setting runners right: it is taken up again at the next start"
+        );
+    }
     tracing::info!("stopped");
     Ok(())
+}
+
+/// Sets runners right now and then, for as long as the panel serves: see
+/// [`RunnerService::reconcile`]. It is what happens with no one looking
+/// at the panel, so it runs whether or not the panel has an account on
+/// any forge. Asked to stop, it finishes what it is doing first.
+///
+/// A runtime that cannot be asked is said so once, when it starts, not
+/// every few seconds for as long as it lasts.
+async fn reconcile(service: Arc<RunnerService>, mut stopping: watch::Receiver<bool>) {
+    let mut every = tokio::time::interval(RECONCILE_EVERY);
+    every.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut failing: Option<String> = None;
+    loop {
+        tokio::select! {
+            _ = every.tick() => {}
+            _ = stopping.changed() => return,
+        }
+        match service.reconcile().await {
+            Ok(()) => {
+                if failing.take().is_some() {
+                    tracing::info!("runners are looked after again");
+                }
+            }
+            Err(error) => {
+                let reason = error.to_string();
+                if failing.as_ref() != Some(&reason) {
+                    tracing::warn!(
+                        "runners are not looked after for now, neither replaced after their job nor stopped when they cannot register: {reason}"
+                    );
+                    failing = Some(reason);
+                }
+            }
+        }
+    }
 }
 
 /// Where runners run, as the configuration says. Docker is checked to

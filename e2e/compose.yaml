@@ -17,3 +17,29 @@ services:
       # has, given to runners asking for the host's GPUs as /dev/dri is.
       GRS_RUNNER_GPUS: /dev/null
       RUST_LOG: info
+
+  # A stand-in for GitHub's API (fake-github/), which the panel below is
+  # given an account on. The tests reach it too, to say which runners it
+  # lists and to read what it was asked.
+  fake-github:
+    build: fake-github
+    ports:
+      - "127.0.0.1:18094:8080"
+
+  # A second panel on the same Docker, like the first but for an account
+  # on GitHub: a token, and the stand-in above as the API it is sent to.
+  # Runners keep registering with nothing: only the panel asks GitHub.
+  panel-github:
+    build: ..
+    depends_on:
+      - fake-github
+    ports:
+      - "127.0.0.1:18092:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      GRS_GITHUB_IMAGE: git-runner-swarm-e2e-runner:latest
+      GRS_STOP_TIMEOUT: "2"
+      GRS_GITHUB_TOKEN: e2e-github-token
+      GRS_GITHUB_API: http://fake-github:8080
+      RUST_LOG: info

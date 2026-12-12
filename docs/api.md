@@ -46,7 +46,9 @@ using the panel's address, as the examples here do, needs nothing more.
   "status": "running",
   "exit_code": null,
   "registration_failed": false,
-  "created_at": 1794219413
+  "created_at": 1794219413,
+  "busy": true,
+  "job": "train (3.12)"
 }
 ```
 
@@ -70,6 +72,8 @@ using the panel's address, as the examples here do, needs nothing more.
 | `exit_code`  | number or null  | What its container last exited with, while `exited`, `restarting` or `dead`; `null` otherwise.      |
 | `registration_failed` | boolean | Whether it last exited because it could not register (an `exit_code` of `78`).                      |
 | `created_at` | number          | When it was created, in seconds since the Unix epoch.                                               |
+| `busy`       | boolean         | Whether it is running a job, as far as the panel can tell.                                          |
+| `job`        | string or null  | The name its workflow gives the job it is running; `null` when it runs none, or when its name cannot be told. |
 
 The status is Docker's, not GitHub's: `running` means the container
 runs, not that GitHub sees the runner online. An `exited` runner with
@@ -78,6 +82,32 @@ an `exit_code` other than `0` failed; the web panel shows it as
 so: its token expired or is another repository's, or GitHub could not
 be reached. Such a runner is stopped rather than restarted; starting it
 tries to register it again.
+
+Whether a runner is busy, and with which job, is the runner's own word,
+not GitHub's, which the panel is given nothing to ask with. GitHub's
+runner logs a line when it takes a job (`Running job: train (3.12)`) and
+another when the job is done, and `busy` and `job` are what the last of
+them says, each time a runner is answered. Only a `running` runner is
+busy. A name of more than 255 characters is cut short, ending in `…`.
+
+A runner can be `busy` with a `job` of `null`: it is seen at work, and
+the line that named its job is out of sight. That is every runner
+created by a panel older than this field. Such a runner prints its
+diagnostic log among its own lines, thousands of lines to a job, and is
+known to be at a job by them; the runners the panel creates now are told
+to keep that log to their files, and name their jobs.
+
+`busy` is `false` for a runner that runs no job, and also for one that
+could not be told to run one:
+
+- its log could not be read;
+- nothing in its last 5000 lines tells either way;
+- it runs an image whose runner does not log as GitHub's does.
+
+And what is answered may be a moment out of date. A runner killed in
+the middle of a job (by a host that lost power, for one; not a runner
+stopped, which says so) and started again is answered as at that job
+until it listens for jobs again, a few seconds later.
 
 ## `GET /api/health`
 
@@ -126,6 +156,11 @@ A persistent runner found being restarted after it could not register
 is stopped before the list is answered, and listed as it then is:
 `exited`, with `registration_failed`.
 
+Each `running` runner listed has the end of its log read for `busy`
+and `job`: its last 200 lines, and more (1000, then 5000) only when
+those do not tell. They are read at once, and a log that cannot be read
+leaves the runner listed, not busy, rather than fail the list.
+
 | Parameter    | Matches runners…                                                   |
 | ------------ | ------------------------------------------------------------------ |
 | `forge`      | of this forge: `github`                                            |
@@ -160,7 +195,9 @@ curl 'http://localhost:8080/api/runners?owner=lumen-labs&label=gpu'
     "status": "running",
     "exit_code": null,
     "registration_failed": false,
-    "created_at": 1794219413
+    "created_at": 1794219413,
+    "busy": true,
+    "job": "train (3.12)"
   }
 ]
 ```
@@ -220,12 +257,19 @@ afterwards. Stopping gives the runner `GRS_STOP_TIMEOUT` seconds (30 by
 default) to stop cleanly before it is killed. Starting a running runner,
 or stopping a stopped one, is not an error.
 
+Stopping a runner cancels the job it is running, and the API does not
+ask: the web panel does, having read `busy`. A script that should not
+cancel a job checks `busy` first, knowing it may have changed since.
+
 ## `DELETE /api/runners/{id}`
 
 Removes the runner's container, stopping it first if it runs, and
 answers `204 No Content`. GitHub keeps listing the runner, offline,
 until it drops it or it is removed under the repository's or
 organization's **Settings › Actions › Runners**.
+
+Deleting a runner cancels the job it is running, as stopping it does,
+and no more asks first.
 
 ## `GET /api/runners/{id}/logs`
 

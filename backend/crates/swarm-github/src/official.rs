@@ -1,4 +1,6 @@
-use swarm_application::ports::{EnvironmentVariable, LaunchSpec, RestartPolicy, RunnerImage};
+use swarm_application::ports::{
+    EnvironmentVariable, LaunchSpec, OwnEngine, RestartPolicy, RunnerImage,
+};
 use swarm_domain::{Forge, ImageReference, RegistrationToken, RunnerDefinition, RunnerLifecycle};
 
 /// GitHub's own runner image, `ghcr.io/actions/actions-runner`: the
@@ -69,10 +71,52 @@ impl GitHubOfficialImage {
     /// The image pulled unless another tag (or a mirror of it) is given.
     pub const DEFAULT_IMAGE: &'static str = "ghcr.io/actions/actions-runner:latest";
 
+    /// Where the runner keeps what its jobs work on: the checkouts, the
+    /// actions and tools it downloads, and its jobs' temporary files. It
+    /// is `--work _work` in [`SCRIPT`] that puts it there, in the runner's
+    /// home.
+    pub const WORK_DIRECTORY: &'static str = "/home/runner/_work";
+
+    /// Where the image keeps the Node the runner mounts into its jobs'
+    /// containers, to run JavaScript actions in them.
+    pub const EXTERNALS_DIRECTORY: &'static str = "/home/runner/externals";
+
+    /// Where the Docker CLI in the image looks for an engine.
+    pub const ENGINE_SOCKET: &'static str = "/var/run/docker.sock";
+
+    /// The image's `docker` group, which its `runner` user is in.
+    pub const ENGINE_GROUP: u32 = 123;
+
+    /// The image's `runner` user, whom the runner runs as.
+    pub const RUNNER_USER: u32 = 1001;
+
+    /// How many seconds a runner given an engine of its own waits for the
+    /// engine to answer before it takes jobs: the engine is started with
+    /// the runner, and takes a moment to listen.
+    pub const ENGINE_WAIT_SECONDS: u32 = 120;
+
     /// The adapter for `image`, a tag of the official image or a mirror of
     /// it.
     pub fn new(image: ImageReference) -> Self {
         Self { image }
+    }
+
+    /// What a runner of the image and an engine of its own share.
+    ///
+    /// The work directory is the same files in both: it is what a job
+    /// mounts into the containers it starts, and what the runner itself
+    /// mounts into a `container:` job. The externals are a copy the engine
+    /// is given, not the runner's own: a runner that updates itself moves
+    /// its `externals` aside for the new ones, which it could not do with
+    /// a directory shared with the engine.
+    fn own_engine() -> OwnEngine {
+        OwnEngine {
+            shared: vec![Self::WORK_DIRECTORY.to_owned()],
+            copied: vec![Self::EXTERNALS_DIRECTORY.to_owned()],
+            socket: Self::ENGINE_SOCKET.to_owned(),
+            group: Self::ENGINE_GROUP,
+            user: Self::RUNNER_USER,
+        }
     }
 }
 
@@ -104,28 +148,37 @@ impl RunnerImage for GitHubOfficialImage {
 
     fn launch_spec(&self, runner: &RunnerDefinition, token: &RegistrationToken) -> LaunchSpec {
         let ephemeral = runner.lifecycle().is_ephemeral();
+        let mut environment = vec![
+            EnvironmentVariable::plain("RUNNER_URL", runner.scope().to_string()),
+            EnvironmentVariable::plain("RUNNER_NAME", runner.name().as_str()),
+            EnvironmentVariable::plain("RUNNER_LABELS", runner.labels().to_comma_separated()),
+            EnvironmentVariable::plain("RUNNER_EPHEMERAL", ephemeral.to_string()),
+            EnvironmentVariable::secret("RUNNER_TOKEN", token.expose()),
+        ];
+        if runner.engine_access().is_own() {
+            // Read by the image's `run.sh`, which then waits for `docker
+            // ps` to answer before it starts the runner.
+            environment.push(EnvironmentVariable::plain(
+                "RUNNER_WAIT_FOR_DOCKER_IN_SECONDS",
+                Self::ENGINE_WAIT_SECONDS.to_string(),
+            ));
+        }
         LaunchSpec {
             image: self.image.clone(),
             command: vec!["bash".to_owned(), "-c".to_owned(), SCRIPT.to_owned()],
-            environment: vec![
-                EnvironmentVariable::plain("RUNNER_URL", runner.scope().to_string()),
-                EnvironmentVariable::plain("RUNNER_NAME", runner.name().as_str()),
-                EnvironmentVariable::plain("RUNNER_LABELS", runner.labels().to_comma_separated()),
-                EnvironmentVariable::plain("RUNNER_EPHEMERAL", ephemeral.to_string()),
-                EnvironmentVariable::secret("RUNNER_TOKEN", token.expose()),
-            ],
+            environment,
             restart: match runner.lifecycle() {
                 RunnerLifecycle::Persistent => RestartPolicy::UnlessStopped,
                 RunnerLifecycle::Ephemeral => RestartPolicy::Never,
             },
-            own_engine: None,
+            own_engine: Some(Self::own_engine()),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use swarm_domain::{RunnerId, RunnerLabels, RunnerName, RunnerScope};
+    use swarm_domain::{EngineAccess, RunnerId, RunnerLabels, RunnerName, RunnerScope};
 
     use super::*;
 
@@ -222,5 +275,40 @@ mod tests {
 
         assert_eq!(variable(&spec, "RUNNER_EPHEMERAL").value(), "true");
         assert_eq!(spec.restart, RestartPolicy::Never);
+    }
+
+    #[test]
+    fn says_what_a_runner_and_an_engine_of_its_own_share() {
+        let spec = spec("", RunnerLifecycle::Persistent);
+
+        assert_eq!(
+            spec.own_engine,
+            Some(OwnEngine {
+                shared: vec!["/home/runner/_work".to_owned()],
+                copied: vec!["/home/runner/externals".to_owned()],
+                socket: "/var/run/docker.sock".to_owned(),
+                group: 123,
+                user: 1001,
+            })
+        );
+    }
+
+    #[test]
+    fn has_only_a_runner_given_an_engine_of_its_own_wait_for_it() {
+        let image = GitHubOfficialImage::default();
+        let token = RegistrationToken::new("AESOHC2S").unwrap();
+        let waits = |access: EngineAccess| {
+            let runner = definition("", RunnerLifecycle::Persistent).with_engine_access(access);
+            image
+                .launch_spec(&runner, &token)
+                .environment
+                .iter()
+                .find(|variable| variable.name() == "RUNNER_WAIT_FOR_DOCKER_IN_SECONDS")
+                .map(|variable| variable.value().to_owned())
+        };
+
+        assert_eq!(waits(EngineAccess::Own).as_deref(), Some("120"));
+        assert_eq!(waits(EngineAccess::Host), None);
+        assert_eq!(waits(EngineAccess::Isolated), None);
     }
 }

@@ -9,7 +9,9 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use serde_json::{Value, json};
-use swarm_application::ports::{LaunchSpec, RunnerImage, RunnerRuntime, RuntimeError};
+use swarm_application::ports::{
+    LaunchSpec, PullProgress, RunnerImage, RunnerRuntime, RuntimeError,
+};
 use swarm_application::{RunnerImages, RunnerService};
 use swarm_domain::{ImageReference, LogLine, LogTail, Runner, RunnerDefinition, RunnerId};
 use swarm_github::GitHubOfficialImage;
@@ -88,6 +90,18 @@ impl RunnerRuntime for EngineDown {
     }
 
     async fn logs(&self, _: RunnerId, _: LogTail) -> Result<Vec<LogLine>, RuntimeError> {
+        down()
+    }
+
+    async fn has_image(&self, _: &ImageReference) -> Result<bool, RuntimeError> {
+        down()
+    }
+
+    async fn pull_image(
+        &self,
+        _: &ImageReference,
+        _: &(dyn Fn(PullProgress) + Send + Sync),
+    ) -> Result<(), RuntimeError> {
         down()
     }
 }

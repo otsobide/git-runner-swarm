@@ -11,7 +11,8 @@ use swarm_domain::{
 };
 
 use crate::ports::{
-    EnvironmentVariable, LaunchSpec, RestartPolicy, RunnerImage, RunnerRuntime, RuntimeError,
+    EnvironmentVariable, LaunchSpec, PullProgress, RestartPolicy, RunnerImage, RunnerRuntime,
+    RuntimeError,
 };
 
 /// A runner image that starts `<key>:latest` and passes the runner's name
@@ -225,5 +226,20 @@ impl RunnerRuntime for FakeRuntime {
         let lines = logs.get(&id).map_or(&[][..], Vec::as_slice);
         let from = lines.len().saturating_sub(tail.lines() as usize);
         Ok(lines[from..].to_vec())
+    }
+
+    /// An image is there once it was pulled.
+    async fn has_image(&self, image: &ImageReference) -> Result<bool, RuntimeError> {
+        Ok(self.pulled.lock().unwrap().contains(image))
+    }
+
+    async fn pull_image(
+        &self,
+        image: &ImageReference,
+        progress: &(dyn Fn(PullProgress) + Send + Sync),
+    ) -> Result<(), RuntimeError> {
+        self.ensure_image(image).await?;
+        progress(PullProgress::percent(100));
+        Ok(())
     }
 }

@@ -465,3 +465,57 @@ async fn says_when_the_engine_cannot_be_reached() {
 
     assert!(matches!(error, RuntimeError::Unreachable(_)), "{error:?}");
 }
+
+/// An image the tests can afford to remove and pull again. Not [`IMAGE`]:
+/// whatever else tests on the same engine runs containers of that one.
+const PULLED_IMAGE: &str = "busybox:1.36";
+
+/// Removes an image from the engine with the Docker CLI, if it is there.
+fn remove_image(image: &str) {
+    let _ = Command::new("docker").args(["rmi", image]).output();
+}
+
+/// Removes a test's image when the test ends, passed or not.
+struct RemovedImage(&'static str);
+
+impl Drop for RemovedImage {
+    fn drop(&mut self) {
+        remove_image(self.0);
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs a Docker engine and its registry; run with --include-ignored"]
+async fn pulls_an_image_it_lacks_and_again_once_it_has_it() {
+    let runtime = runtime();
+    let image = ImageReference::new(PULLED_IMAGE).unwrap();
+    let _removed = RemovedImage(PULLED_IMAGE);
+    remove_image(PULLED_IMAGE);
+
+    let before = runtime.has_image(&image).await.unwrap();
+    runtime.pull_image(&image, &|_| {}).await.unwrap();
+    let after = runtime.has_image(&image).await.unwrap();
+    // Pulled again, as an image is to bring it up to date.
+    runtime.pull_image(&image, &|_| {}).await.unwrap();
+
+    assert!(!before);
+    assert!(after);
+    assert!(runtime.has_image(&image).await.unwrap());
+}
+
+#[tokio::test]
+#[ignore = "needs a Docker engine and its registry; run with --include-ignored"]
+async fn says_why_its_registry_refused_an_image_that_does_not_exist() {
+    let runtime = runtime();
+    let missing =
+        ImageReference::new("ghcr.io/otsobide/git-runner-swarm-no-such-image:never").unwrap();
+
+    let error = runtime.pull_image(&missing, &|_| {}).await.unwrap_err();
+
+    let RuntimeError::ImageUnavailable { image, reason } = error else {
+        panic!("not an image that could not be pulled: {error:?}");
+    };
+    assert_eq!(image, missing);
+    assert!(reason.contains("denied"), "{reason}");
+    assert!(!runtime.has_image(&missing).await.unwrap());
+}

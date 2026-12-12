@@ -16,7 +16,9 @@ use bollard::query_parameters::{
 };
 use futures_util::StreamExt;
 use futures_util::future::join_all;
-use swarm_application::ports::{LaunchSpec, RestartPolicy, RunnerRuntime, RuntimeError};
+use swarm_application::ports::{
+    LaunchSpec, PullProgress, RestartPolicy, RunnerRuntime, RuntimeError,
+};
 use swarm_domain::{
     ImageReference, LogLine, LogStream, LogTail, Runner, RunnerDefinition, RunnerId, RunnerStatus,
 };
@@ -236,27 +238,11 @@ impl RunnerRuntime for DockerRuntime {
     }
 
     async fn ensure_image(&self, image: &ImageReference) -> Result<(), RuntimeError> {
-        match self.docker.inspect_image(image.as_str()).await {
-            Ok(_) => return Ok(()),
-            Err(error) if status_of(&error) == Some(404) => {}
-            Err(error) => return Err(engine_error(error)),
+        if self.has_image(image).await? {
+            return Ok(());
         }
-
         tracing::info!(%image, "pulling the image, which the engine does not have");
-        let mut progress = self
-            .docker
-            .create_image(Some(pull_options(image)), None, None);
-        while let Some(step) = progress.next().await {
-            step.map_err(|error| RuntimeError::ImageUnavailable {
-                image: image.clone(),
-                reason: match error {
-                    DockerError::DockerResponseServerError { message, .. } => message,
-                    DockerError::DockerStreamError { error } => error,
-                    other => other.to_string(),
-                },
-            })?;
-        }
-        Ok(())
+        self.pull_image(image, &|_| {}).await
     }
 
     async fn launch(
@@ -379,6 +365,31 @@ impl RunnerRuntime for DockerRuntime {
         let beyond = lines.len().saturating_sub(tail.lines() as usize);
         lines.drain(..beyond);
         Ok(lines)
+    }
+
+    async fn has_image(&self, image: &ImageReference) -> Result<bool, RuntimeError> {
+        match self.docker.inspect_image(image.as_str()).await {
+            Ok(_) => Ok(true),
+            Err(error) if status_of(&error) == Some(404) => Ok(false),
+            Err(error) => Err(engine_error(error)),
+        }
+    }
+
+    /// Asks the engine to pull the image, which it does whether or not
+    /// it has it: an image it has is checked against its registry, and
+    /// fetched again if its tag has moved.
+    async fn pull_image(
+        &self,
+        image: &ImageReference,
+        _progress: &(dyn Fn(PullProgress) + Send + Sync),
+    ) -> Result<(), RuntimeError> {
+        let mut steps = self
+            .docker
+            .create_image(Some(pull_options(image)), None, None);
+        while let Some(step) = steps.next().await {
+            step.map_err(|error| unpulled(image, error))?;
+        }
+        Ok(())
     }
 }
 
@@ -575,6 +586,19 @@ fn engine_error(error: DockerError) -> RuntimeError {
         | DockerError::HyperResponseError { .. }
         | DockerError::RequestTimeoutError => RuntimeError::Unreachable(error.to_string()),
         other => RuntimeError::Failed(other.to_string()),
+    }
+}
+
+/// A failure pulling `image`, with the reason the engine gives, which is
+/// its registry's when the registry refused.
+fn unpulled(image: &ImageReference, error: DockerError) -> RuntimeError {
+    RuntimeError::ImageUnavailable {
+        image: image.clone(),
+        reason: match error {
+            DockerError::DockerResponseServerError { message, .. } => message,
+            DockerError::DockerStreamError { error } => error,
+            other => other.to_string(),
+        },
     }
 }
 
@@ -1099,5 +1123,32 @@ mod tests {
             engine_error(out_of_reach),
             RuntimeError::Unreachable(_)
         ));
+    }
+
+    #[test]
+    fn says_why_an_image_could_not_be_pulled_in_the_engines_words() {
+        let image = ImageReference::new("ghcr.io/otsobide/no-such-image:never").unwrap();
+        let refused = DockerError::DockerResponseServerError {
+            status_code: 500,
+            message: "error from registry: denied".to_owned(),
+        };
+        let cut_short = DockerError::DockerStreamError {
+            error: "unexpected EOF".to_owned(),
+        };
+
+        for (error, said) in [
+            (refused, "error from registry: denied"),
+            (cut_short, "unexpected EOF"),
+        ] {
+            let RuntimeError::ImageUnavailable {
+                image: unpulled,
+                reason,
+            } = unpulled(&image, error)
+            else {
+                panic!("not an image that could not be pulled");
+            };
+            assert_eq!(unpulled, image);
+            assert_eq!(reason, said);
+        }
     }
 }

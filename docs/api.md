@@ -10,7 +10,7 @@ loudly.
 
 | Method and path                | What it does                                     | Success          |
 | ------------------------------ | ------------------------------------------------ | ---------------- |
-| `GET /api/health`              | Whether the panel is up.                         | `200`            |
+| `GET /api/health`              | Whether the panel is up, and reaches Docker.     | `200`            |
 | `GET /api/images`              | The images runners can be created from.          | `200`            |
 | `GET /api/runners`             | The runners, optionally filtered.                | `200`            |
 | `POST /api/runners`            | Creates a runner and starts it.                  | `201`, a runner  |
@@ -79,8 +79,15 @@ curl http://localhost:8080/api/health
 {"status":"ok"}
 ```
 
-It answers as soon as the server serves; the server only serves once it
-has reached Docker.
+It asks Docker before it answers, as a panel that cannot reach Docker
+serves but manages nothing: then it answers `503`, with why.
+
+```json
+{"error": "the container engine cannot be reached: ..."}
+```
+
+The panel's image checks itself with it, so `docker ps` shows the panel
+as `healthy` or `unhealthy`.
 
 ## `GET /api/images`
 

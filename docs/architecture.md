@@ -110,13 +110,14 @@ Built from these:
 ### `swarm-application`: the use cases and their ports
 
 `RunnerService` holds one method per use case: `create`, `list`,
-`get`, `start`, `stop`, `delete` and `logs`. It needs two things from outside,
-declared as ports (`swarm_application::ports`):
+`get`, `start`, `stop`, `delete`, `logs` and `health`. It needs two
+things from outside, declared as ports (`swarm_application::ports`):
 
 ```rust
 /// Where runners run and are kept.
 #[async_trait]
 pub trait RunnerRuntime: Send + Sync {
+    async fn ping(&self) -> Result<(), RuntimeError>;
     async fn ensure_image(&self, image: &ImageReference) -> Result<(), RuntimeError>;
     async fn launch(&self, runner: &RunnerDefinition, spec: &LaunchSpec) -> Result<Runner, RuntimeError>;
     async fn list(&self) -> Result<Vec<Runner>, RuntimeError>;
@@ -282,6 +283,10 @@ images, hands them to a `RunnerService`, and serves the router. Logs go
 to stderr, in colour only on a terminal. On SIGTERM or Ctrl-C it
 finishes the requests under way and exits; runners are left running.
 
+Run as `git-runner-swarm healthcheck`, it serves nothing: it asks the
+panel serving on the configured address for `GET /api/health`, and
+exits 0 if that answers `200`, 1 with the reason if not.
+
 ## How a runner is created
 
 1. The web panel posts the form to `POST /api/runners`.
@@ -350,7 +355,9 @@ The `Dockerfile` has three stages: Node builds the web panel, Rust
 builds the server (with Cargo's registry and target directory as build
 caches), and both land in `gcr.io/distroless/cc-debian13`, which holds
 the C runtime the binary needs and nothing else: no shell, no package
-manager. The image is about 54 MB.
+manager. The image is about 54 MB. With nothing in it to check the panel
+with, its `HEALTHCHECK` is the panel's own binary, run as
+`git-runner-swarm healthcheck`.
 
 It is built for linux/amd64 and linux/arm64. The two build stages run on
 the platform doing the build, whichever the image is for: the web panel

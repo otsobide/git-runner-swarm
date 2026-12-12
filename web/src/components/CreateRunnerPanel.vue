@@ -8,10 +8,12 @@ const props = defineProps<{
   images: RunnerImage[]
   /** Creates the runner; fails as the gateway does when it cannot. */
   create: (runner: NewRunner) => Promise<Runner>
+  /** Whether the panel has an account on GitHub, and so can ask it for a runner's token. */
+  account?: boolean
 }>()
 const emit = defineEmits<{ created: [Runner]; close: [] }>()
 
-type Field = 'url' | 'token' | 'name' | 'labels' | 'lifecycle' | 'cpus' | 'memory' | 'image'
+type Field = 'url' | 'token' | 'name' | 'labels' | 'lifecycle' | 'cpus' | 'memory' | 'image' | 'replace'
 
 /** The fields the API names, as it names them, and the inputs they are. */
 const fieldNamed: Record<string, Field> = {
@@ -23,6 +25,7 @@ const fieldNamed: Record<string, Field> = {
   'CPU limit': 'cpus',
   'memory limit': 'memory',
   image: 'image',
+  replacement: 'replace',
 }
 
 const form = reactive({
@@ -36,6 +39,7 @@ const form = reactive({
   hostDocker: false,
   hostGpu: false,
   image: props.images[0]?.key ?? '',
+  replace: false,
 })
 const fieldErrors = reactive<Partial<Record<Field, string>>>({})
 const formError = ref<string | null>(null)
@@ -65,6 +69,8 @@ async function submit() {
     if (form.memory.trim() !== '') asked.memory = form.memory.trim()
     if (form.hostDocker) asked.host_docker = true
     if (form.hostGpu) asked.host_gpu = true
+    // Only a runner taking one job is replaced, and only by a panel with an account.
+    if (form.replace && form.lifecycle === 'ephemeral' && props.account) asked.replace = true
     const runner = await props.create(asked)
     emit('created', runner)
   } catch (error) {
@@ -123,7 +129,7 @@ function sentence(message: string): string {
             :id="`${id}-token`"
             v-model="form.token"
             type="password"
-            required
+            :required="!account"
             autocomplete="off"
             spellcheck="false"
             :aria-invalid="fieldErrors.token !== undefined"
@@ -131,6 +137,7 @@ function sentence(message: string): string {
           />
           <p v-if="fieldErrors.token" class="error" role="alert">{{ fieldErrors.token }}</p>
           <p :id="`${id}-token-hint`" class="hint">
+            <template v-if="account">Leave empty to have the panel ask GitHub for one. To give one yourself: </template>
             On GitHub, under Settings › Actions › Runners › New self-hosted runner, for the repository or the
             organization. It expires an hour after GitHub shows it.
           </p>
@@ -189,6 +196,21 @@ function sentence(message: string): string {
             </span>
           </label>
           <p v-if="fieldErrors.lifecycle" class="error" role="alert">{{ fieldErrors.lifecycle }}</p>
+        </fieldset>
+
+        <fieldset v-if="account && form.lifecycle === 'ephemeral'" class="field">
+          <legend>After its job</legend>
+          <label class="choice">
+            <input v-model="form.replace" type="checkbox" :aria-describedby="`${id}-replace-hint`" />
+            <span>
+              <strong>Replace it with a new runner</strong>
+              <span :id="`${id}-replace-hint`" class="hint">
+                So there is always one to take the next job, each in a container no job has run in. The panel asks
+                GitHub for each new runner’s token. Delete the runner to end it.
+              </span>
+            </span>
+          </label>
+          <p v-if="fieldErrors.replace" class="error" role="alert">{{ fieldErrors.replace }}</p>
         </fieldset>
 
         <fieldset class="field" :aria-describedby="`${id}-limits-hint`">

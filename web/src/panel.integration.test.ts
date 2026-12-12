@@ -120,6 +120,41 @@ describe('the panel', () => {
     expect(racks(wrapper)[0]).toEqual({ owner: 'acme', runners: ['tester', 'deployer'] })
   })
 
+  it('creates a runner without a token on a panel with an account, replaced after each job', async () => {
+    const gateway = fleet()
+    gateway.account = true
+    const wrapper = await open(gateway)
+
+    await clickButton(wrapper, 'New runner')
+    expect(wrapper.find('[role="dialog"]').text()).toContain('Leave empty to have the panel ask GitHub for one.')
+    await wrapper.find('input[type="url"]').setValue('https://github.com/acme/site')
+    await wrapper.findAll('[role="dialog"] input[type="text"]')[0]!.setValue('pool-1')
+    await wrapper.find('input[value="ephemeral"]').setValue(true)
+    const replace = wrapper
+      .findAll('label.choice')
+      .find((label) => label.find('strong').text() === 'Replace it with a new runner')!
+    await replace.find('input').setValue(true)
+    await wrapper.find('[role="dialog"] form').trigger('submit')
+    await flushPromises()
+
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+    expect(rowOf(wrapper, 'pool-1').textContent).toContain('Replaced by a new runner after each job')
+  })
+
+  it('shows what GitHub says of each runner beside what its container does', async () => {
+    const wrapper = await open(
+      new FakeGateway([
+        aRunner({ name: 'busy', github: { status: 'online', busy: true } }),
+        aRunner({ name: 'gone', github: { status: 'unregistered', busy: false } }),
+        aRunner({ name: 'unknown' }),
+      ]),
+    )
+
+    expect(rowOf(wrapper, 'busy').textContent).toContain('Busy on GitHub')
+    expect(rowOf(wrapper, 'gone').textContent).toContain('Not registered on GitHub')
+    expect(rowOf(wrapper, 'unknown').textContent).not.toContain('GitHub')
+  })
+
   it('creates a limited runner, and shows its limits in its row', async () => {
     const wrapper = await open(fleet())
 

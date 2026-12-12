@@ -27,6 +27,7 @@ const {
   stop,
   remove,
   dismissNotice,
+  account,
 } = useRunners(props.gateway)
 
 const groups = computed(() => groupByOwner(shown.value))
@@ -129,7 +130,14 @@ async function created(runner: Runner) {
       </div>
     </main>
 
-    <CreateRunnerPanel v-if="creating" :images="images" :create="create" @created="created" @close="closePanel" />
+    <CreateRunnerPanel
+      v-if="creating"
+      :images="images"
+      :account="account"
+      :create="create"
+      @created="created"
+      @close="closePanel"
+    />
     <RunnerLogs v-if="viewing" :runner="viewing" :gateway="gateway" @close="closeLogs" />
   </div>
 </template>

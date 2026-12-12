@@ -6,8 +6,12 @@ import type { NewRunner, Runner, RunnerImage } from '../core/runner'
 import { aRunner, officialImage } from '../testing/fakeGateway'
 import CreateRunnerPanel from './CreateRunnerPanel.vue'
 
-function panel(create: (runner: NewRunner) => Promise<Runner>, images: RunnerImage[] = [officialImage]) {
-  return mount(CreateRunnerPanel, { props: { images, create }, attachTo: document.body })
+function panel(
+  create: (runner: NewRunner) => Promise<Runner>,
+  images: RunnerImage[] = [officialImage],
+  account = false,
+) {
+  return mount(CreateRunnerPanel, { props: { images, create, account }, attachTo: document.body })
 }
 
 async function fill(wrapper: ReturnType<typeof panel>) {
@@ -231,6 +235,106 @@ describe('CreateRunnerPanel', () => {
     await wrapper.find('[role="dialog"]').trigger('keydown', { key: 'Escape' })
 
     expect(wrapper.emitted('close')).toHaveLength(2)
+    wrapper.unmount()
+  })
+
+
+  it('asks for a token unless the panel has an account on GitHub, and then says it may be left empty', () => {
+    const without = panel(async () => aRunner())
+    const withAccount = panel(async () => aRunner(), [officialImage], true)
+    const token = (wrapper: ReturnType<typeof panel>) => wrapper.find('input[type="password"]')
+    const hint = (wrapper: ReturnType<typeof panel>) =>
+      wrapper.find(`[id="${token(wrapper).attributes('aria-describedby')}"]`).text()
+
+    expect(token(without).attributes('required')).toBeDefined()
+    expect(hint(without)).not.toContain('Leave empty')
+    expect(token(withAccount).attributes('required')).toBeUndefined()
+    expect(hint(withAccount)).toContain('Leave empty to have the panel ask GitHub for one.')
+    without.unmount()
+    withAccount.unmount()
+  })
+
+  it('creates a runner without a token, for the panel to ask GitHub for one', async () => {
+    const asked: NewRunner[] = []
+    const wrapper = panel(
+      async (runner) => {
+        asked.push(runner)
+        return aRunner()
+      },
+      [officialImage],
+      true,
+    )
+
+    await fill(wrapper)
+    await wrapper.find('input[type="password"]').setValue('')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    expect(asked[0]?.token).toBe('')
+    expect(wrapper.emitted('created')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('offers to replace a runner after its job only when it takes one job and the panel has an account', async () => {
+    const replacing = (wrapper: ReturnType<typeof panel>) =>
+      wrapper.findAll('label.choice').some((label) => label.find('strong').text() === 'Replace it with a new runner')
+    const without = panel(async () => aRunner())
+    const withAccount = panel(async () => aRunner(), [officialImage], true)
+
+    await without.find('input[value="ephemeral"]').setValue(true)
+    expect(replacing(without)).toBe(false)
+
+    expect(replacing(withAccount)).toBe(false)
+    await withAccount.find('input[value="ephemeral"]').setValue(true)
+    expect(replacing(withAccount)).toBe(true)
+    without.unmount()
+    withAccount.unmount()
+  })
+
+  it('asks for a runner replaced after each job only when it is chosen for a runner taking one', async () => {
+    const asked: NewRunner[] = []
+    const wrapper = panel(
+      async (runner) => {
+        asked.push(runner)
+        return aRunner()
+      },
+      [officialImage],
+      true,
+    )
+    await fill(wrapper)
+
+    await wrapper.find('input[value="ephemeral"]').setValue(true)
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    await choice(wrapper, 'Replace it with a new runner').setValue(true)
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    // Chosen, then the runner made one that takes job after job: not asked for.
+    await wrapper.find('input[value="persistent"]').setValue(true)
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    expect(asked.map((runner) => runner.replace)).toEqual([undefined, true, undefined])
+    wrapper.unmount()
+  })
+
+  it('shows why a runner cannot be replaced under the choice to replace it', async () => {
+    const wrapper = panel(
+      async () => {
+        throw new GatewayError('the panel has no account on github to replace runners with', 422, 'replacement')
+      },
+      [officialImage],
+      true,
+    )
+    await fill(wrapper)
+    await wrapper.find('input[value="ephemeral"]').setValue(true)
+    await choice(wrapper, 'Replace it with a new runner').setValue(true)
+
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    expect(wrapper.find('[role="alert"]').text()).toBe('The panel has no account on github to replace runners with.')
+    expect(wrapper.find('.form-error').exists()).toBe(false)
     wrapper.unmount()
   })
 })

@@ -99,7 +99,10 @@ impl fmt::Display for MemoryLimit {
     /// `1536m`, `6291457b`. Read back, it is the same limit.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let units = [(TIB, 't'), (GIB, 'g'), (MIB, 'm'), (KIB, 'k')];
-        match units.iter().find(|(size, _)| self.bytes % size == 0) {
+        match units
+            .iter()
+            .find(|(size, _)| self.bytes.is_multiple_of(*size))
+        {
             Some((size, unit)) => write!(f, "{}{unit}", self.bytes / size),
             None => write!(f, "{}b", self.bytes),
         }

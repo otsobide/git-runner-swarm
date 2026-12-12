@@ -28,8 +28,9 @@ const CPUS: &str = "git-runner-swarm.cpus";
 /// Since 0.2: the memory limit, as `MemoryLimit` writes it; none when
 /// missing.
 const MEMORY: &str = "git-runner-swarm.memory";
-/// Since 0.2: `host` when the runner's jobs are given the engine; isolated
-/// when missing.
+/// Since 0.2: `host` when the runner's jobs are given the host's engine,
+/// and since then `own` when they are given one of the runner's own;
+/// isolated when missing.
 const ENGINE: &str = "git-runner-swarm.engine";
 /// Since 0.3: `host` when the runner's jobs are given the host's GPUs;
 /// none when missing.
@@ -70,7 +71,7 @@ pub(crate) fn encode(runner: &RunnerDefinition) -> HashMap<String, String> {
     if let Some(memory) = limits.memory() {
         labels.insert(MEMORY.to_owned(), memory.to_string());
     }
-    if runner.engine_access().is_host() {
+    if runner.engine_access() != EngineAccess::Isolated {
         labels.insert(ENGINE.to_owned(), runner.engine_access().to_string());
     }
     if runner.gpu_access().is_host() {
@@ -222,6 +223,16 @@ mod tests {
         let labels = encode(&definition);
 
         assert_eq!(labels.get(ENGINE).map(String::as_str), Some("host"));
+        assert_eq!(decode(&labels).unwrap(), definition);
+    }
+
+    #[test]
+    fn reads_back_a_runner_given_an_engine_of_its_own() {
+        let definition = definition().with_engine_access(EngineAccess::Own);
+
+        let labels = encode(&definition);
+
+        assert_eq!(labels.get(ENGINE).map(String::as_str), Some("own"));
         assert_eq!(decode(&labels).unwrap(), definition);
     }
 

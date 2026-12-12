@@ -3,14 +3,14 @@ use std::sync::Arc;
 
 use futures_util::lock::Mutex;
 use swarm_domain::{
-    EngineAccess, Forge, GpuAccess, LogLine, LogTail, RegistrationToken, Runner, RunnerDefinition,
-    RunnerFilter, RunnerId, RunnerLabels, RunnerLifecycle, RunnerLimits, RunnerName, RunnerScope,
-    RunnerStatus,
+    EngineAccess, Forge, ForgeAddress, GpuAccess, LogLine, LogTail, RegistrationToken, Runner,
+    RunnerDefinition, RunnerFilter, RunnerId, RunnerLabels, RunnerLifecycle, RunnerLimits,
+    RunnerName, RunnerScope, RunnerStatus,
 };
 use thiserror::Error;
 
 use crate::RunnerImages;
-use crate::ports::{RunnerImage, RunnerRuntime, RuntimeError};
+use crate::ports::{ForgeAccount, ForgeError, RunnerImage, RunnerRuntime, RuntimeError};
 
 /// What the panel does with runners: each method is one use case.
 pub struct RunnerService {
@@ -19,9 +19,13 @@ pub struct RunnerService {
     /// Held while a runner is created, so runners are created one at a
     /// time: see [`RunnerService::create`].
     creating: Mutex<()>,
+    /// The accounts the panel has on forges: none, unless it is given
+    /// one. See [`RunnerService::with_account`].
+    accounts: Vec<Arc<dyn ForgeAccount>>,
 }
 
-/// What a runner is to be created as, and the token it registers with.
+/// What a runner is to be created as, and the token it registers with,
+/// if the panel is not to ask its forge for one.
 #[derive(Debug, Clone)]
 pub struct CreateRunner {
     pub forge: Forge,
@@ -35,10 +39,20 @@ pub struct CreateRunner {
     pub engine_access: EngineAccess,
     /// Whether its jobs may use its host's GPUs.
     pub gpu_access: GpuAccess,
-    pub token: RegistrationToken,
+    /// The token it registers with. `None` to have the panel ask the
+    /// runner's forge for one, which takes an account there.
+    pub token: Option<RegistrationToken>,
     /// The key of the image to create it from; its forge's default if
     /// `None`.
     pub image: Option<String>,
+}
+
+/// Where the token a runner registers with comes from.
+enum TokenFrom<'a> {
+    /// The person creating the runner, who copied it from the forge.
+    Person(RegistrationToken),
+    /// The forge itself, asked through the panel's account there.
+    Forge(&'a dyn ForgeAccount),
 }
 
 /// Why a use case could not be carried out.
@@ -68,6 +82,14 @@ pub enum RunnerError {
 
     #[error(transparent)]
     Runtime(RuntimeError),
+
+    #[error(
+        "a registration token is needed: the panel has no account on {forge} at {address} to ask for one"
+    )]
+    TokenNeeded { forge: Forge, address: ForgeAddress },
+
+    #[error(transparent)]
+    Forge(#[from] ForgeError),
 }
 
 impl From<RuntimeError> for RunnerError {
@@ -93,7 +115,23 @@ impl RunnerService {
             runtime,
             images,
             creating: Mutex::new(()),
+            accounts: Vec::new(),
         }
+    }
+
+    /// The same service, with an account on a forge: what lets the panel
+    /// ask that forge for registration tokens rather than a person. The
+    /// first account given for a forge at an address is the one used.
+    #[must_use]
+    pub fn with_account(mut self, account: Arc<dyn ForgeAccount>) -> Self {
+        self.accounts.push(account);
+        self
+    }
+
+    /// Whether the panel has an account on `forge`, wherever it is
+    /// served.
+    pub fn has_account(&self, forge: Forge) -> bool {
+        self.accounts.iter().any(|account| account.forge() == forge)
     }
 
     /// Checks the runtime runners run on answers: without it, the panel
@@ -114,6 +152,10 @@ impl RunnerService {
     /// Creates a runner and starts it, pulling its image first if the
     /// runtime does not have it.
     ///
+    /// Given no token, the panel asks the runner's forge for one, with
+    /// the account it has there; given one, it uses that one, and asks
+    /// nothing.
+    ///
     /// Runners are created one at a time: a name is found free and then
     /// taken, and of two runners asked for at once under one name in one
     /// scope, both would find it free. The second waits for the first, and
@@ -124,10 +166,24 @@ impl RunnerService {
     /// When the image asked for does not exist or serves another forge,
     /// when there is no image for the forge, when another runner already
     /// goes by the name in the scope (registering would replace it on the
-    /// forge), or when the runtime fails to pull the image or launch the
-    /// runner.
+    /// forge), when no token is given and the panel has no account on the
+    /// runner's forge or the forge issues none, or when the runtime fails
+    /// to pull the image or launch the runner.
     pub async fn create(&self, command: CreateRunner) -> Result<Runner, RunnerError> {
         let image = self.image_for(command.forge, command.image.as_deref())?;
+        let token = match (
+            command.token,
+            self.account_for(command.forge, &command.scope),
+        ) {
+            (Some(token), _) => TokenFrom::Person(token),
+            (None, Some(account)) => TokenFrom::Forge(account),
+            (None, None) => {
+                return Err(RunnerError::TokenNeeded {
+                    forge: command.forge,
+                    address: command.scope.forge().clone(),
+                });
+            }
+        };
         let definition = RunnerDefinition::new(
             RunnerId::generate(),
             command.forge,
@@ -152,7 +208,14 @@ impl RunnerService {
             });
         }
 
-        let spec = image.launch_spec(&definition, &command.token);
+        // Asked for last, once nothing else can refuse the runner: a token
+        // lasts an hour, and each one asked for is a request of the few an
+        // account may make.
+        let token = match token {
+            TokenFrom::Person(token) => token,
+            TokenFrom::Forge(account) => account.registration_token(definition.scope()).await?,
+        };
+        let spec = image.launch_spec(&definition, &token);
         self.runtime.ensure_image(&spec.image).await?;
         Ok(self.runtime.launch(&definition, &spec).await?)
     }
@@ -276,6 +339,16 @@ impl RunnerService {
         self.runtime.list().await
     }
 
+    /// The account the panel has on the forge `scope` is served by, if it
+    /// has one: an account on the same kind of forge at another address
+    /// is not asked about runners that are none of its own.
+    fn account_for(&self, forge: Forge, scope: &RunnerScope) -> Option<&dyn ForgeAccount> {
+        self.accounts
+            .iter()
+            .map(AsRef::as_ref)
+            .find(|account| account.forge() == forge && account.address() == scope.forge())
+    }
+
     fn image_for(&self, forge: Forge, key: Option<&str>) -> Result<&dyn RunnerImage, RunnerError> {
         let Some(key) = key else {
             return self
@@ -305,7 +378,7 @@ mod tests {
     use swarm_domain::{ImageReference, OwnerName};
 
     use super::*;
-    use crate::testing::{FakeImage, FakeRuntime};
+    use crate::testing::{FakeAccount, FakeImage, FakeRuntime};
 
     fn service(runtime: &Arc<FakeRuntime>) -> RunnerService {
         RunnerService::new(
@@ -327,9 +400,26 @@ mod tests {
             limits: RunnerLimits::none(),
             engine_access: EngineAccess::Isolated,
             gpu_access: GpuAccess::None,
-            token: RegistrationToken::new("AESOHC2S").unwrap(),
+            token: Some(RegistrationToken::new("AESOHC2S").unwrap()),
             image: None,
         }
+    }
+
+    /// A service with an account on GitHub, and the account.
+    fn service_with_account(runtime: &Arc<FakeRuntime>) -> (RunnerService, Arc<FakeAccount>) {
+        let account = Arc::new(FakeAccount::default());
+        (service(runtime).with_account(account.clone()), account)
+    }
+
+    /// The token the runtime was asked to launch its `nth` runner with.
+    fn token_launched(runtime: &FakeRuntime, nth: usize) -> String {
+        runtime.launched()[nth]
+            .environment
+            .iter()
+            .find(|variable| variable.name() == "RUNNER_TOKEN")
+            .unwrap()
+            .value()
+            .to_owned()
     }
 
     fn existing(url: &str, name: &str) -> Runner {
@@ -483,6 +573,127 @@ mod tests {
             .unwrap();
         assert_eq!(token.value(), "AESOHC2S");
         assert!(token.is_secret());
+    }
+
+    #[tokio::test]
+    async fn asks_the_runners_forge_for_a_token_when_it_is_given_none() {
+        let runtime = Arc::new(FakeRuntime::default());
+        let (service, account) = service_with_account(&runtime);
+
+        let runner = service
+            .create(CreateRunner {
+                token: None,
+                ..command("https://github.com/otsobide/mindweaver", "builder")
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(
+            account.tokens_asked_for(),
+            [runner.definition().scope().clone()]
+        );
+        assert_eq!(token_launched(&runtime, 0), "FORGE-TOKEN-1");
+    }
+
+    #[tokio::test]
+    async fn uses_the_token_it_is_given_and_asks_the_forge_for_none() {
+        let runtime = Arc::new(FakeRuntime::default());
+        let (service, account) = service_with_account(&runtime);
+
+        service
+            .create(command("https://github.com/otsobide/mindweaver", "builder"))
+            .await
+            .unwrap();
+
+        assert!(account.tokens_asked_for().is_empty());
+        assert_eq!(token_launched(&runtime, 0), "AESOHC2S");
+    }
+
+    #[tokio::test]
+    async fn refuses_a_runner_without_a_token_when_it_has_no_account_on_its_forge() {
+        let runtime = Arc::new(FakeRuntime::default());
+
+        let error = service(&runtime)
+            .create(CreateRunner {
+                token: None,
+                ..command("https://github.com/otsobide/mindweaver", "builder")
+            })
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, RunnerError::TokenNeeded { .. }));
+        assert_eq!(
+            error.to_string(),
+            "a registration token is needed: the panel has no account on github at https://github.com to ask for one"
+        );
+        assert!(runtime.pulled().is_empty());
+        assert!(runtime.launched().is_empty());
+    }
+
+    #[tokio::test]
+    async fn asks_an_account_nothing_about_a_runner_of_its_forge_served_elsewhere() {
+        let runtime = Arc::new(FakeRuntime::default());
+        let (service, account) = service_with_account(&runtime);
+
+        let error = service
+            .create(CreateRunner {
+                token: None,
+                ..command("https://ghe.example.com/otsobide/mindweaver", "builder")
+            })
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, RunnerError::TokenNeeded { .. }));
+        assert!(account.tokens_asked_for().is_empty());
+    }
+
+    #[tokio::test]
+    async fn launches_nothing_when_the_forge_issues_no_token() {
+        let runtime = Arc::new(FakeRuntime::default());
+        let (service, account) = service_with_account(&runtime);
+        account.fail();
+
+        let error = service
+            .create(CreateRunner {
+                token: None,
+                ..command("https://github.com/otsobide/mindweaver", "builder")
+            })
+            .await
+            .unwrap_err();
+
+        assert!(matches!(
+            error,
+            RunnerError::Forge(ForgeError::Unreachable(_))
+        ));
+        assert!(runtime.launched().is_empty());
+    }
+
+    #[tokio::test]
+    async fn asks_the_forge_for_no_token_for_a_runner_it_refuses() {
+        let runtime = Arc::new(FakeRuntime::holding([existing(
+            "https://github.com/otsobide/mindweaver",
+            "builder",
+        )]));
+        let (service, account) = service_with_account(&runtime);
+
+        let error = service
+            .create(CreateRunner {
+                token: None,
+                ..command("https://github.com/otsobide/mindweaver", "builder")
+            })
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, RunnerError::NameTaken { .. }));
+        assert!(account.tokens_asked_for().is_empty());
+    }
+
+    #[tokio::test]
+    async fn says_whether_it_has_an_account_on_a_forge() {
+        let runtime = Arc::new(FakeRuntime::default());
+
+        assert!(!service(&runtime).has_account(Forge::GitHub));
+        assert!(service_with_account(&runtime).0.has_account(Forge::GitHub));
     }
 
     #[tokio::test]

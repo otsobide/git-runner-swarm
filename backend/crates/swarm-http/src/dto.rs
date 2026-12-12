@@ -198,7 +198,7 @@ impl CreateRunnerRequest {
             } else {
                 GpuAccess::None
             },
-            token: RegistrationToken::new(self.token)?,
+            token: Some(RegistrationToken::new(self.token)?),
             image: present(self.image),
         })
     }
@@ -335,7 +335,7 @@ mod tests {
             "https://github.com/otsobide/mindweaver"
         );
         assert_eq!(command.name.as_str(), "builder");
-        assert_eq!(command.token.expose(), "AESOHC2S");
+        assert_eq!(command.token.unwrap().expose(), "AESOHC2S");
         assert!(command.labels.is_empty());
         assert_eq!(command.lifecycle, RunnerLifecycle::Persistent);
         assert!(command.limits.is_none());

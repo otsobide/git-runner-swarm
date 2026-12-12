@@ -32,7 +32,7 @@ fn command(url: &str, name: &str, labels: &str) -> CreateRunner {
         limits: RunnerLimits::none(),
         engine_access: EngineAccess::Isolated,
         gpu_access: GpuAccess::None,
-        token: RegistrationToken::new("AESOHC2SEXAMPLE").unwrap(),
+        token: Some(RegistrationToken::new("AESOHC2SEXAMPLE").unwrap()),
         image: None,
     }
 }

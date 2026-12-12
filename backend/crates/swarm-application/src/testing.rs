@@ -6,12 +6,13 @@ use std::time::SystemTime;
 
 use async_trait::async_trait;
 use swarm_domain::{
-    Forge, ImageReference, LogLine, LogStream, LogTail, RegistrationToken, Runner,
-    RunnerDefinition, RunnerId, RunnerStatus,
+    Forge, ForgeAddress, ImageReference, LogLine, LogStream, LogTail, RegistrationToken, Runner,
+    RunnerDefinition, RunnerId, RunnerName, RunnerScope, RunnerStatus,
 };
 
 use crate::ports::{
-    EnvironmentVariable, LaunchSpec, RestartPolicy, RunnerImage, RunnerRuntime, RuntimeError,
+    EnvironmentVariable, ForgeAccount, ForgeError, ForgeRunner, LaunchSpec, RestartPolicy,
+    RunnerImage, RunnerRuntime, RuntimeError,
 };
 
 /// A runner image that starts `<key>:latest` and passes the runner's name
@@ -225,5 +226,77 @@ impl RunnerRuntime for FakeRuntime {
         let lines = logs.get(&id).map_or(&[][..], Vec::as_slice);
         let from = lines.len().saturating_sub(tail.lines() as usize);
         Ok(lines[from..].to_vec())
+    }
+}
+
+/// An account on GitHub, at `https://github.com`, that issues the tokens
+/// `FORGE-TOKEN-1`, `FORGE-TOKEN-2` and so on, and records what it was
+/// asked.
+pub(crate) struct FakeAccount {
+    address: ForgeAddress,
+    tokens_asked_for: Mutex<Vec<RunnerScope>>,
+    failing: Mutex<bool>,
+}
+
+impl Default for FakeAccount {
+    fn default() -> Self {
+        Self {
+            address: ForgeAddress::parse("https://github.com").unwrap(),
+            tokens_asked_for: Mutex::default(),
+            failing: Mutex::default(),
+        }
+    }
+}
+
+impl FakeAccount {
+    /// From now on, the forge cannot be reached.
+    pub(crate) fn fail(&self) {
+        *self.failing.lock().unwrap() = true;
+    }
+
+    /// The scopes a registration token was asked for, in order.
+    pub(crate) fn tokens_asked_for(&self) -> Vec<RunnerScope> {
+        self.tokens_asked_for.lock().unwrap().clone()
+    }
+
+    fn reached(&self) -> Result<(), ForgeError> {
+        if *self.failing.lock().unwrap() {
+            return Err(ForgeError::Unreachable("no route to host".to_owned()));
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl ForgeAccount for FakeAccount {
+    fn forge(&self) -> Forge {
+        Forge::GitHub
+    }
+
+    fn address(&self) -> &ForgeAddress {
+        &self.address
+    }
+
+    async fn registration_token(
+        &self,
+        scope: &RunnerScope,
+    ) -> Result<RegistrationToken, ForgeError> {
+        self.reached()?;
+        let mut asked = self.tokens_asked_for.lock().unwrap();
+        asked.push(scope.clone());
+        Ok(RegistrationToken::new(format!("FORGE-TOKEN-{}", asked.len())).unwrap())
+    }
+
+    async fn runners(&self, _scope: &RunnerScope) -> Result<Vec<ForgeRunner>, ForgeError> {
+        self.reached()?;
+        Ok(Vec::new())
+    }
+
+    async fn remove_runner(
+        &self,
+        _scope: &RunnerScope,
+        _name: &RunnerName,
+    ) -> Result<(), ForgeError> {
+        self.reached()
     }
 }

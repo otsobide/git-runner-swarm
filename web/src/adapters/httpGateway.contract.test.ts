@@ -39,6 +39,7 @@ function expectRunner(value: Runner) {
       'image',
       'status',
       'exit_code',
+      'registration_failed',
       'created_at',
     ].sort(),
   )
@@ -54,6 +55,7 @@ function expectRunner(value: Runner) {
   expect(typeof value.host_gpu).toBe('boolean')
   expect(['created', 'running', 'restarting', 'paused', 'exited', 'dead']).toContain(value.status)
   expect(value.exit_code === null || Number.isInteger(value.exit_code)).toBe(true)
+  expect(typeof value.registration_failed).toBe('boolean')
   expect(Number.isInteger(value.created_at)).toBe(true)
 }
 

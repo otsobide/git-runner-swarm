@@ -25,6 +25,7 @@ function remove() {
     <div class="identity">
       <h3 class="name">{{ runner.name }}</h3>
       <p class="status">{{ statusText(runner) }}</p>
+      <p v-if="runner.registration_failed" class="why soft">Its logs say why</p>
     </div>
 
     <div class="serves">
@@ -88,6 +89,7 @@ function remove() {
 }
 
 .status,
+.why,
 .serves,
 .created,
 .confirm {

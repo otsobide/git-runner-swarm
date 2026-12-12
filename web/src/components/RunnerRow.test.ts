@@ -30,6 +30,16 @@ describe('RunnerRow', () => {
     expect(wrapper.find('.lamp').classes()).toContain('lamp--down')
   })
 
+  it('says a runner could not register, and where to find why', () => {
+    const unregistered = row(aRunner({ status: 'exited', exit_code: 78, registration_failed: true }))
+
+    expect(unregistered.find('.status').text()).toBe('Could not register')
+    expect(unregistered.find('.why').text()).toBe('Its logs say why')
+    expect(unregistered.find('.lamp').classes()).toContain('lamp--down')
+    expect(buttons(unregistered)).toEqual(['Start', 'Logs', 'Delete'])
+    expect(row(aRunner({ status: 'exited', exit_code: 1 })).find('.why').exists()).toBe(false)
+  })
+
   it('says a runner serving an owner serves every repository', () => {
     const wrapper = row(aRunner({ repository: null, scope: 'owner', lifecycle: 'ephemeral' }))
 

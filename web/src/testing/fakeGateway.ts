@@ -20,6 +20,7 @@ export function aRunner(overrides: Partial<Runner> = {}): Runner {
     image: 'ghcr.io/actions/actions-runner:latest',
     status: 'running',
     exit_code: null,
+    registration_failed: false,
     created_at: Math.floor(Date.now() / 1000),
     ...overrides,
   }
@@ -89,7 +90,7 @@ export class FakeGateway implements RunnersGateway {
 
   async startRunner(id: string): Promise<Runner> {
     this.record(`start ${id}`)
-    return this.update(id, { status: 'running', exit_code: null })
+    return this.update(id, { status: 'running', exit_code: null, registration_failed: false })
   }
 
   async stopRunner(id: string): Promise<Runner> {

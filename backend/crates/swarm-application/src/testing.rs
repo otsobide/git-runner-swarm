@@ -64,6 +64,10 @@ impl RunnerImage for FakeImage {
 
 /// A runtime holding runners in memory, which records the images it was
 /// asked to pull and the specs it was asked to launch.
+///
+/// Like an engine, it does not make sure of an image at once: whatever
+/// else is under way gets to run meanwhile, as it would while an engine
+/// answered.
 #[derive(Default)]
 pub(crate) struct FakeRuntime {
     runners: Mutex<Vec<Runner>>,
@@ -134,6 +138,7 @@ impl FakeRuntime {
 #[async_trait]
 impl RunnerRuntime for FakeRuntime {
     async fn ensure_image(&self, image: &ImageReference) -> Result<(), RuntimeError> {
+        tokio::task::yield_now().await;
         if self.pulls_fail {
             return Err(RuntimeError::ImageUnavailable {
                 image: image.clone(),

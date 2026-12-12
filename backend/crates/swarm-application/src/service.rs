@@ -1,6 +1,7 @@
 use std::fmt;
 use std::sync::Arc;
 
+use futures_util::lock::Mutex;
 use swarm_domain::{
     EngineAccess, Forge, GpuAccess, LogLine, LogTail, RegistrationToken, Runner, RunnerDefinition,
     RunnerFilter, RunnerId, RunnerLabels, RunnerLifecycle, RunnerLimits, RunnerName, RunnerScope,
@@ -14,6 +15,9 @@ use crate::ports::{RunnerImage, RunnerRuntime, RuntimeError};
 pub struct RunnerService {
     runtime: Arc<dyn RunnerRuntime>,
     images: RunnerImages,
+    /// Held while a runner is created, so runners are created one at a
+    /// time: see [`RunnerService::create`].
+    creating: Mutex<()>,
 }
 
 /// What a runner is to be created as, and the token it registers with.
@@ -84,7 +88,11 @@ impl fmt::Debug for RunnerService {
 
 impl RunnerService {
     pub fn new(runtime: Arc<dyn RunnerRuntime>, images: RunnerImages) -> Self {
-        Self { runtime, images }
+        Self {
+            runtime,
+            images,
+            creating: Mutex::new(()),
+        }
     }
 
     /// The images runners can be created from.
@@ -94,6 +102,11 @@ impl RunnerService {
 
     /// Creates a runner and starts it, pulling its image first if the
     /// runtime does not have it.
+    ///
+    /// Runners are created one at a time: a name is found free and then
+    /// taken, and of two runners asked for at once under one name in one
+    /// scope, both would find it free. The second waits for the first, and
+    /// is refused.
     ///
     /// # Errors
     ///
@@ -116,6 +129,7 @@ impl RunnerService {
         .with_engine_access(command.engine_access)
         .with_gpu_access(command.gpu_access);
 
+        let _creating = self.creating.lock().await;
         let runners = self.runtime.list().await?;
         if runners
             .iter()
@@ -477,6 +491,21 @@ mod tests {
         assert!(matches!(error, RunnerError::NameTaken { .. }));
         assert!(runtime.pulled().is_empty());
         assert!(runtime.launched().is_empty());
+    }
+
+    #[tokio::test]
+    async fn refuses_the_second_of_two_runners_created_at_once_under_one_name() {
+        let runtime = Arc::new(FakeRuntime::default());
+        let service = service(&runtime);
+
+        let (first, second) = tokio::join!(
+            service.create(command("https://github.com/otsobide/mindweaver", "builder")),
+            service.create(command("https://github.com/otsobide/mindweaver", "Builder")),
+        );
+
+        assert!(first.is_ok());
+        assert!(matches!(second, Err(RunnerError::NameTaken { .. })));
+        assert_eq!(runtime.launched().len(), 1);
     }
 
     #[tokio::test]

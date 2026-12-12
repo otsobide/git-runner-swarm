@@ -6,8 +6,8 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use swarm_application::CreateRunner;
 use swarm_application::ports::RunnerImage;
+use swarm_application::{CreateRunner, ForgeView};
 use swarm_domain::{
     CpuLimit, EngineAccess, GpuAccess, InvalidValue, LogLine, LogTail, MemoryLimit, OwnerName,
     RegistrationToken, Replacement, RepositoryName, Runner, RunnerFilter, RunnerLabel,
@@ -16,6 +16,10 @@ use swarm_domain::{
 
 /// A runner, as the API answers it.
 #[derive(Debug, Serialize)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "it is the API's JSON, field for field, and each of these is a yes or a no there"
+)]
 pub(crate) struct RunnerResponse {
     id: String,
     forge: &'static str,
@@ -43,6 +47,34 @@ pub(crate) struct RunnerResponse {
     registration_failed: bool,
     /// Seconds since the Unix epoch.
     created_at: u64,
+    /// Whether it is replaced by a new runner once it has finished its
+    /// job.
+    replace: bool,
+    /// What GitHub says of it; `null` when the panel has no account on
+    /// GitHub, or could not ask it.
+    github: Option<ForgeViewResponse>,
+}
+
+/// What a runner's forge says of it, as the API answers it.
+#[derive(Debug, Serialize)]
+struct ForgeViewResponse {
+    /// `online`, `offline`, or `unregistered` when the forge does not
+    /// list the runner at all.
+    status: &'static str,
+    /// Whether the forge has it running a job.
+    busy: bool,
+}
+
+impl RunnerResponse {
+    /// The runner, with what its forge says of it, if it was asked and
+    /// answered.
+    pub(crate) fn seen_by_its_forge(mut self, view: Option<ForgeView>) -> Self {
+        self.github = view.map(|view| ForgeViewResponse {
+            status: view.status.as_str(),
+            busy: view.busy,
+        });
+        self
+    }
 }
 
 impl From<&Runner> for RunnerResponse {
@@ -75,6 +107,8 @@ impl From<&Runner> for RunnerResponse {
             exit_code: runner.exit_code(),
             registration_failed: runner.could_not_register(),
             created_at: seconds_since_epoch(runner.created_at()),
+            replace: definition.replacement().is_after_each_job(),
+            github: None,
         }
     }
 }
@@ -113,7 +147,10 @@ pub(crate) struct CreateRunnerRequest {
     forge: String,
     url: String,
     name: String,
-    token: String,
+    /// The token it registers with. Left out or blank, the panel asks
+    /// the runner's forge for one, which takes an account there.
+    #[serde(default)]
+    token: Option<String>,
     #[serde(default)]
     labels: Vec<String>,
     /// `persistent`, unless `ephemeral` is asked for.
@@ -135,6 +172,10 @@ pub(crate) struct CreateRunnerRequest {
     /// unless given.
     #[serde(default)]
     image: Option<String>,
+    /// Whether it is replaced by a new runner once it has finished its
+    /// job; not unless asked.
+    #[serde(default)]
+    replace: bool,
 }
 
 fn github() -> String {
@@ -161,8 +202,8 @@ impl Cpus {
 
 impl CreateRunnerRequest {
     /// The command the request asks for. Spaces around the name and the
-    /// labels are ignored, as are empty labels and an empty image, as a
-    /// form sends them.
+    /// labels are ignored, as are empty labels, an empty image and an
+    /// empty token, as a form sends them.
     pub(crate) fn into_command(self) -> Result<CreateRunner, InvalidValue> {
         let labels = self
             .labels
@@ -198,9 +239,15 @@ impl CreateRunnerRequest {
             } else {
                 GpuAccess::None
             },
-            token: Some(RegistrationToken::new(self.token)?),
+            token: present(self.token)
+                .map(RegistrationToken::new)
+                .transpose()?,
             image: present(self.image),
-            replacement: Replacement::Never,
+            replacement: if self.replace {
+                Replacement::AfterEachJob
+            } else {
+                Replacement::Never
+            },
         })
     }
 }
@@ -337,6 +384,7 @@ mod tests {
         );
         assert_eq!(command.name.as_str(), "builder");
         assert_eq!(command.token.unwrap().expose(), "AESOHC2S");
+        assert_eq!(command.replacement, Replacement::Never);
         assert!(command.labels.is_empty());
         assert_eq!(command.lifecycle, RunnerLifecycle::Persistent);
         assert!(command.limits.is_none());
@@ -359,6 +407,7 @@ mod tests {
             "host_docker": true,
             "host_gpu": true,
             "image": "github-official",
+            "replace": true,
         }))
         .into_command()
         .unwrap();
@@ -371,6 +420,21 @@ mod tests {
         assert_eq!(command.engine_access, EngineAccess::Host);
         assert_eq!(command.gpu_access, GpuAccess::Host);
         assert_eq!(command.image.as_deref(), Some("github-official"));
+        assert_eq!(command.replacement, Replacement::AfterEachJob);
+    }
+
+    #[test]
+    fn takes_a_token_left_out_or_blank_for_none_given() {
+        let mut left_out = minimal();
+        left_out.as_object_mut().unwrap().remove("token");
+        let mut blank = minimal();
+        blank["token"] = json!("  ");
+        let mut null = minimal();
+        null["token"] = Value::Null;
+
+        for body in [left_out, blank, null] {
+            assert!(request(body).into_command().unwrap().token.is_none());
+        }
     }
 
     #[test]
@@ -405,7 +469,7 @@ mod tests {
         for (field, value, refused) in [
             ("url", json!("github.com/otsobide"), "URL"),
             ("name", json!("two words"), "runner name"),
-            ("token", json!(""), "registration token"),
+            ("token", json!("two words"), "registration token"),
             ("labels", json!(["gpu,large"]), "label"),
             ("lifecycle", json!("forever"), "lifecycle"),
             ("forge", json!("gitlab"), "forge"),
@@ -519,8 +583,49 @@ mod tests {
                 "exit_code": 1,
                 "registration_failed": false,
                 "created_at": 1_700_000_000,
+                "replace": false,
+                "github": null,
             })
         );
+    }
+
+    #[test]
+    fn answers_that_a_runner_is_replaced_and_what_its_forge_says_of_it() {
+        let definition = RunnerDefinition::new(
+            RunnerId::generate(),
+            Forge::GitHub,
+            RunnerScope::parse_url("https://github.com/otsobide/mindweaver").unwrap(),
+            RunnerName::new("pool-1").unwrap(),
+            RunnerLabels::default(),
+            RunnerLifecycle::Ephemeral,
+        )
+        .with_replacement(Replacement::AfterEachJob);
+        let runner = Runner::new(
+            definition,
+            ImageReference::new("ghcr.io/actions/actions-runner:latest").unwrap(),
+            RunnerStatus::Running,
+            UNIX_EPOCH,
+        );
+        let answered = |view| {
+            serde_json::to_value(RunnerResponse::from(&runner).seen_by_its_forge(view)).unwrap()
+        };
+
+        let busy = answered(Some(ForgeView {
+            status: swarm_application::ForgeStatus::Online,
+            busy: true,
+        }));
+        let gone = answered(Some(ForgeView {
+            status: swarm_application::ForgeStatus::Unregistered,
+            busy: false,
+        }));
+
+        assert_eq!(busy["replace"], true);
+        assert_eq!(busy["github"], json!({ "status": "online", "busy": true }));
+        assert_eq!(
+            gone["github"],
+            json!({ "status": "unregistered", "busy": false })
+        );
+        assert_eq!(answered(None)["github"], Value::Null);
     }
 
     #[test]

@@ -19,6 +19,9 @@ pub(crate) enum ApiError {
     NoSuchRunner(String),
     /// A path naming no endpoint.
     NoSuchEndpoint,
+    /// A request sent to a name the panel is not served as, or from a page
+    /// that is not the panel's, and why it is not answered.
+    Refused(String),
     /// A use case that could not be carried out.
     Runner(RunnerError),
 }
@@ -36,6 +39,7 @@ impl ApiError {
             ApiError::Invalid(_) => StatusCode::UNPROCESSABLE_ENTITY,
             ApiError::Malformed(_) => StatusCode::BAD_REQUEST,
             ApiError::NoSuchRunner(_) | ApiError::NoSuchEndpoint => StatusCode::NOT_FOUND,
+            ApiError::Refused(_) => StatusCode::FORBIDDEN,
             ApiError::Runner(error) => match error {
                 RunnerError::NotFound(_) | RunnerError::Runtime(RuntimeError::NotFound(_)) => {
                     StatusCode::NOT_FOUND
@@ -70,7 +74,7 @@ impl ApiError {
     fn message(&self) -> String {
         match self {
             ApiError::Invalid(error) => error.to_string(),
-            ApiError::Malformed(reason) => reason.clone(),
+            ApiError::Malformed(reason) | ApiError::Refused(reason) => reason.clone(),
             ApiError::NoSuchRunner(id) => format!("there is no runner {id}"),
             ApiError::NoSuchEndpoint => "there is no such endpoint".to_owned(),
             ApiError::Runner(error) => error.to_string(),
@@ -144,6 +148,14 @@ mod tests {
         assert_eq!(
             status(ApiError::NoSuchRunner("x".to_owned())),
             StatusCode::NOT_FOUND
+        );
+    }
+
+    #[test]
+    fn answers_a_request_it_does_not_take_as_forbidden() {
+        assert_eq!(
+            status(ApiError::Refused("not served as that".to_owned())),
+            StatusCode::FORBIDDEN
         );
     }
 

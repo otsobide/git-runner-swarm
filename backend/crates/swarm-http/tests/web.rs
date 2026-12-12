@@ -8,6 +8,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use swarm_application::{RunnerImages, RunnerService};
+use swarm_http::AllowedHosts;
 use swarm_memory::InMemoryRuntime;
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -25,11 +26,17 @@ fn panel() -> (Router, TempDir) {
         Arc::new(InMemoryRuntime::new()),
         RunnerImages::default(),
     ));
-    (swarm_http::router(service, Some(web.path())), web)
+    (
+        swarm_http::router(service, Some(web.path()), AllowedHosts::default()),
+        web,
+    )
 }
 
 async fn get(router: &Router, uri: &str) -> (StatusCode, Option<String>, String) {
-    let request = Request::get(uri).body(Body::empty()).unwrap();
+    let request = Request::get(uri)
+        .header(header::HOST, "localhost:8080")
+        .body(Body::empty())
+        .unwrap();
     let response = router.clone().oneshot(request).await.unwrap();
     let status = response.status();
     let content_type = response

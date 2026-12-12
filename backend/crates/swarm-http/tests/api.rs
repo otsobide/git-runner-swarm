@@ -13,6 +13,7 @@ use swarm_application::ports::{LaunchSpec, RunnerImage, RunnerRuntime, RuntimeEr
 use swarm_application::{RunnerImages, RunnerService};
 use swarm_domain::{ImageReference, LogLine, LogTail, Runner, RunnerDefinition, RunnerId};
 use swarm_github::GitHubOfficialImage;
+use swarm_http::AllowedHosts;
 use swarm_memory::InMemoryRuntime;
 use tower::ServiceExt;
 
@@ -42,7 +43,7 @@ fn router(runtime: Arc<dyn RunnerRuntime>) -> Router {
     let images =
         RunnerImages::new([Arc::new(GitHubOfficialImage::default()) as Arc<dyn RunnerImage>]);
     let service = Arc::new(RunnerService::new(runtime, images));
-    swarm_http::router(service, None)
+    swarm_http::router(service, None, AllowedHosts::default())
 }
 
 /// An engine that is down: whatever it is asked, it cannot be reached.
@@ -93,7 +94,10 @@ impl RunnerRuntime for EngineDown {
 
 impl Panel {
     async fn send(&self, method: Method, uri: &str, body: Option<Value>) -> Answer {
-        let request = Request::builder().method(method).uri(uri);
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, "localhost:8080");
         let request = match body {
             Some(body) => request
                 .header(header::CONTENT_TYPE, "application/json")

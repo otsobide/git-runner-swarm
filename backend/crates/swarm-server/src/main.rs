@@ -110,8 +110,12 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let config = Config::from_lookup(|name| std::env::var(name).ok())?;
 
     let service = Arc::new(RunnerService::new(runtime(&config).await?, images(&config)));
-    let router =
-        swarm_http::router(service, config.web_dir.as_deref()).layer(TraceLayer::new_for_http());
+    let router = swarm_http::router(
+        service,
+        config.web_dir.as_deref(),
+        swarm_http::AllowedHosts::default(),
+    )
+    .layer(TraceLayer::new_for_http());
 
     let listener = TcpListener::bind(config.listen).await?;
     tracing::info!(address = %listener.local_addr()?, "serving the panel");

@@ -6,15 +6,17 @@
 mod api;
 mod dto;
 mod error;
+mod hosts;
 
 use std::path::Path;
 use std::sync::Arc;
 
-use axum::Router;
+use axum::{Router, middleware};
 use swarm_application::RunnerService;
 use tower_http::services::{ServeDir, ServeFile};
 
 pub use api::api;
+pub use hosts::AllowedHosts;
 
 /// The panel's HTTP server: the API under `/api` and, given the directory
 /// the web panel was built into, the panel at every other path.
@@ -23,12 +25,20 @@ pub use api::api;
 /// a route of the panel's own, loaded or reloaded in a browser, loads the
 /// panel. Paths under `/api` are always the API's, answered in JSON even
 /// when they name no endpoint.
-pub fn router(service: Arc<RunnerService>, web: Option<&Path>) -> Router {
+///
+/// Nothing is answered that is sent to a name the panel is not served as,
+/// or from a page that is not its own: `hosts` says which names it is
+/// served as besides `localhost` and IP addresses.
+pub fn router(service: Arc<RunnerService>, web: Option<&Path>, hosts: AllowedHosts) -> Router {
     let router = Router::new().nest("/api", api(service));
-    match web {
+    let router = match web {
         Some(directory) => router.fallback_service(
             ServeDir::new(directory).fallback(ServeFile::new(directory.join("index.html"))),
         ),
         None => router,
-    }
+    };
+    router.layer(middleware::from_fn_with_state(
+        Arc::new(hosts),
+        hosts::guard,
+    ))
 }

@@ -46,6 +46,42 @@ pub struct LaunchSpec {
     pub command: Vec<String>,
     pub environment: Vec<EnvironmentVariable>,
     pub restart: RestartPolicy,
+    /// What an engine of the runner's own has to share with it, for a
+    /// runner whose jobs are given one. `None` when runners of the image
+    /// cannot be given one.
+    pub own_engine: Option<OwnEngine>,
+}
+
+/// What a runner and an engine of its own have to share, which only the
+/// runner's image knows: where the runner in it works, where it looks for
+/// an engine, and as whom it runs.
+///
+/// The containers a job starts are the engine's, started beside the
+/// runner and not inside it, and the runner tells the engine its own
+/// paths: `docker run -v "$PWD:/src"`, the workspace of a `container:`
+/// job. So the engine has to find the same files at the same paths.
+///
+/// Every path is an absolute one, in the runner's container.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnEngine {
+    /// Directories the runner and the engine both hold, the same files at
+    /// the same path: where the runner keeps what its jobs work on. Each
+    /// is given to `user`, and made first if the image lacks it.
+    pub shared: Vec<String>,
+    /// Directories of the image's that the engine is given a copy of, at
+    /// the same path, as the image has them: what the runner hands its
+    /// jobs' containers, but keeps for itself to change.
+    pub copied: Vec<String>,
+    /// Where the runner's Docker CLI looks for an engine's socket. The
+    /// directory it is in becomes the engine's, in the runner's container
+    /// too: what the image has there is hidden.
+    pub socket: String,
+    /// The id of the group the socket is given to, which the runner's
+    /// user joins to use it.
+    pub group: u32,
+    /// The id of the user the runner runs as, to whom the shared
+    /// directories are given.
+    pub user: u32,
 }
 
 /// A variable in the environment a runner's container starts with.
@@ -126,6 +162,7 @@ mod tests {
                 EnvironmentVariable::secret("RUNNER_TOKEN", "AESOHC2S"),
             ],
             restart: RestartPolicy::Never,
+            own_engine: None,
         };
 
         let debugged = format!("{spec:?}");

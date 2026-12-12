@@ -415,12 +415,20 @@ mod tests {
             })
             .await
             .unwrap();
+        let own = service
+            .create(CreateRunner {
+                engine_access: EngineAccess::Own,
+                ..command("https://github.com/otsobide/mindweaver", "own")
+            })
+            .await
+            .unwrap();
 
         assert_eq!(
             isolated.definition().engine_access(),
             EngineAccess::Isolated
         );
         assert_eq!(given.definition().engine_access(), EngineAccess::Host);
+        assert_eq!(own.definition().engine_access(), EngineAccess::Own);
     }
 
     #[tokio::test]

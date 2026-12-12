@@ -118,6 +118,7 @@ impl RunnerImage for GitHubOfficialImage {
                 RunnerLifecycle::Persistent => RestartPolicy::UnlessStopped,
                 RunnerLifecycle::Ephemeral => RestartPolicy::Never,
             },
+            own_engine: None,
         }
     }
 }

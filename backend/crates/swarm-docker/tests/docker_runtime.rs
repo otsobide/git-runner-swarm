@@ -49,6 +49,7 @@ fn sleeping() -> LaunchSpec {
             EnvironmentVariable::secret("RUNNER_TOKEN", "AESOHC2S"),
         ],
         restart: RestartPolicy::UnlessStopped,
+        own_engine: None,
     }
 }
 

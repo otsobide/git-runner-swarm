@@ -632,6 +632,7 @@ mod tests {
                 EnvironmentVariable::secret("RUNNER_TOKEN", "AESOHC2S"),
             ],
             restart,
+            own_engine: None,
         }
     }
 

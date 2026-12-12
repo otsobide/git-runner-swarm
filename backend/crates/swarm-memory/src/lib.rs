@@ -141,6 +141,7 @@ mod tests {
             command: Vec::new(),
             environment: Vec::new(),
             restart: RestartPolicy::UnlessStopped,
+            own_engine: None,
         }
     }
 

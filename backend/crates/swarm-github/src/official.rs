@@ -1,5 +1,9 @@
-use swarm_application::ports::{EnvironmentVariable, LaunchSpec, RestartPolicy, RunnerImage};
-use swarm_domain::{Forge, ImageReference, RegistrationToken, RunnerDefinition, RunnerLifecycle};
+use swarm_application::ports::{
+    EnvironmentVariable, LaunchSpec, RestartPolicy, RunnerActivity, RunnerImage,
+};
+use swarm_domain::{
+    Forge, ImageReference, LogLine, RegistrationToken, RunnerDefinition, RunnerLifecycle,
+};
 
 /// GitHub's own runner image, `ghcr.io/actions/actions-runner`: the
 /// runner on Ubuntu, made for Actions Runner Controller.
@@ -119,6 +123,11 @@ impl RunnerImage for GitHubOfficialImage {
                 RunnerLifecycle::Ephemeral => RestartPolicy::Never,
             },
         }
+    }
+
+    /// Not read yet: the runner's own words for it are not known here.
+    fn activity(&self, _log: &[LogLine]) -> RunnerActivity {
+        RunnerActivity::Untold
     }
 }
 

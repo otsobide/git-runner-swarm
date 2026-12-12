@@ -1,6 +1,6 @@
 use std::fmt;
 
-use swarm_domain::{Forge, ImageReference, RegistrationToken, RunnerDefinition};
+use swarm_domain::{Forge, ImageReference, JobName, LogLine, RegistrationToken, RunnerDefinition};
 
 /// A container image runners can run in, and how to start a container of
 /// it so the runner inside registers with its forge and takes jobs.
@@ -34,6 +34,42 @@ pub trait RunnerImage: Send + Sync {
     ///
     /// [`Runner::UNREGISTERED_EXIT_CODE`]: swarm_domain::Runner::UNREGISTERED_EXIT_CODE
     fn launch_spec(&self, runner: &RunnerDefinition, token: &RegistrationToken) -> LaunchSpec;
+
+    /// What a runner of this image is doing, as `log` says: the latest
+    /// lines its container logged, oldest first.
+    ///
+    /// How a runner says it took a job, and that it is done with it, is
+    /// its own program's business, so its image's adapter is the one
+    /// place that knows it, as it is the one place that knows how the
+    /// runner is started.
+    ///
+    /// The lines are the log's latest and not all of it, so what counts
+    /// is the last thing in them that tells. A runner seen at work on a
+    /// job it named before these lines is running a job without a name:
+    /// saying so is worth more than a name, as it is what stopping the
+    /// runner would cancel. When nothing in the lines tells either way,
+    /// the answer is [`RunnerActivity::FurtherBack`], and the adapter may
+    /// be given more of the log. An adapter whose runner never says what
+    /// it is doing answers [`RunnerActivity::Untold`], whatever it is
+    /// given.
+    fn activity(&self, log: &[LogLine]) -> RunnerActivity;
+}
+
+/// What a runner is doing, as its image's adapter reads it in the latest
+/// lines the runner logged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunnerActivity {
+    /// It is running a job, and has not said it is done with it: this
+    /// one, or, with no name, one it named before the lines read.
+    Running(Option<JobName>),
+    /// It runs no job: it waits for one, or is starting or stopping.
+    Idle,
+    /// The lines do not tell whether it runs a job: whatever would, the
+    /// runner wrote before them. More of the log may tell.
+    FurtherBack,
+    /// A runner of this image does not say what it is doing, or not in a
+    /// way its adapter knows, so no more of its log would tell.
+    Untold,
 }
 
 /// How to start the container a runner runs in, as a runner image says,

@@ -75,49 +75,65 @@ impl RunnerService {
     /// panel's runners do. So if a newer runner goes by its name already
     /// (the panel replaced it, and failed to remove it, or stopped before
     /// it did), the finished one is only removed.
+    ///
+    /// The forge is asked for the token before runners are kept from
+    /// being created, not while: this is done every few seconds, and a
+    /// forge slow to answer would otherwise keep a person waiting to
+    /// create a runner of their own. So what was found is looked at
+    /// again once the token is there.
     async fn replace(&self, id: RunnerId) -> Result<(), RunnerError> {
+        let runners = self.runtime.list().await?;
+        let launch = match Finished::among(&runners, id) {
+            None => return Ok(()),
+            Some(Finished::Replaced) => None,
+            Some(Finished::Standing(finished)) => {
+                let definition = finished.definition();
+                let account = self
+                    .account_for(definition.forge(), definition.scope())
+                    .ok_or_else(|| RunnerError::ReplacementNeedsAccount {
+                        forge: definition.forge(),
+                        address: definition.scope().forge().clone(),
+                    })?;
+                let image = self.image_of(finished)?;
+                let replacement = definition.clone().with_id(RunnerId::generate());
+                let token = account.registration_token(replacement.scope()).await?;
+                let spec = image.launch_spec(&replacement, &token);
+                Some((replacement, spec))
+            }
+        };
+
         let _creating = self.creating.lock().await;
         let runners = self.runtime.list().await?;
-        let Some(finished) = runners.iter().find(|runner| runner.id() == id) else {
-            // Deleted since it was found finished.
-            return Ok(());
+        let definition = match (Finished::among(&runners, id), launch) {
+            // Deleted or started again while its forge was asked. Or what
+            // had taken its place is gone again: it is left for the next
+            // time, when a token is asked for it.
+            (None, _) | (Some(Finished::Standing(_)), None) => return Ok(()),
+            (Some(Finished::Replaced), _) => runners
+                .iter()
+                .find(|runner| runner.id() == id)
+                .map(|finished| finished.definition().clone()),
+            (Some(Finished::Standing(finished)), Some((replacement, spec))) => {
+                self.runtime.ensure_image(&spec.image).await?;
+                let launched = self.runtime.launch(&replacement, &spec).await?;
+                tracing::info!(
+                    runner = %replacement.name(),
+                    scope = %replacement.scope(),
+                    finished = %id,
+                    replacement = %launched.id(),
+                    "replaced a runner that finished its job"
+                );
+                Some(finished.definition().clone())
+            }
         };
-        if !finished.finished_its_job() {
-            // Started again since.
-            return Ok(());
-        }
-        let definition = finished.definition();
-        let replaced_already = runners.iter().any(|other| {
-            other.definition().conflicts_with(definition)
-                && (other.created_at(), other.id()) > (finished.created_at(), finished.id())
-        });
-        if !replaced_already {
-            let account = self
-                .account_for(definition.forge(), definition.scope())
-                .ok_or_else(|| RunnerError::ReplacementNeedsAccount {
-                    forge: definition.forge(),
-                    address: definition.scope().forge().clone(),
-                })?;
-            let image = self.image_of(finished)?;
-            let replacement = definition.clone().with_id(RunnerId::generate());
-            let token = account.registration_token(replacement.scope()).await?;
-            let spec = image.launch_spec(&replacement, &token);
-            self.runtime.ensure_image(&spec.image).await?;
-            let launched = self.runtime.launch(&replacement, &spec).await?;
-            tracing::info!(
-                runner = %definition.name(),
-                scope = %definition.scope(),
-                finished = %id,
-                replacement = %launched.id(),
-                "replaced a runner that finished its job"
-            );
-        }
         match self.runtime.remove(id).await {
             // Deleted meanwhile: there is nothing left to remove.
             Ok(()) | Err(RuntimeError::NotFound(_)) => {}
             Err(error) => return Err(error.into()),
         }
-        self.changed_on_its_forge(definition);
+        if let Some(definition) = definition {
+            self.changed_on_its_forge(&definition);
+        }
         Ok(())
     }
 
@@ -140,6 +156,35 @@ impl RunnerService {
             .find(|image| image.forge() == forge && image.image() == runner.image())
             .or_else(|| self.images.default_for(forge))
             .ok_or(RunnerError::NoImageForForge(forge))
+    }
+}
+
+/// A runner done with its job, as it stands among the panel's runners.
+enum Finished<'a> {
+    /// Nothing has taken its place: it is to be replaced.
+    Standing(&'a Runner),
+    /// A newer runner goes by its name in its scope already: it is only
+    /// to be removed.
+    Replaced,
+}
+
+impl<'a> Finished<'a> {
+    /// The runner `id` among `runners`, if it is there and done with its
+    /// job: not deleted, and not started again.
+    fn among(runners: &'a [Runner], id: RunnerId) -> Option<Self> {
+        let finished = runners
+            .iter()
+            .find(|runner| runner.id() == id)
+            .filter(|runner| runner.finished_its_job())?;
+        let replaced = runners.iter().any(|other| {
+            other.definition().conflicts_with(finished.definition())
+                && (other.created_at(), other.id()) > (finished.created_at(), finished.id())
+        });
+        Some(if replaced {
+            Finished::Replaced
+        } else {
+            Finished::Standing(finished)
+        })
     }
 }
 
@@ -353,6 +398,61 @@ mod tests {
 
         assert_eq!(held(&runtime).await, [finished]);
         assert!(runtime.launched().is_empty());
+    }
+
+    #[tokio::test]
+    async fn replaces_no_runner_deleted_while_its_forge_was_asked_for_a_token() {
+        let finished = finished("pool-1");
+        let runtime = Arc::new(FakeRuntime::holding([finished.clone()]));
+        let (service, account) = service_with_account(&runtime);
+
+        let (reconciled, deleted) =
+            tokio::join!(service.reconcile(), service.delete(finished.id()));
+
+        assert!(reconciled.is_ok());
+        assert!(deleted.is_ok());
+        assert_eq!(account.tokens_asked_for().len(), 1);
+        assert!(runtime.launched().is_empty());
+        assert!(held(&runtime).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn keeps_no_one_from_creating_a_runner_while_its_forge_is_asked_for_a_token() {
+        let runtime = Arc::new(FakeRuntime::holding([finished("pool-1")]));
+        let (service, _) = service_with_account(&runtime);
+        let another = crate::CreateRunner {
+            forge: Forge::GitHub,
+            scope: RunnerScope::parse_url(REPOSITORY).unwrap(),
+            name: RunnerName::new("builder").unwrap(),
+            labels: RunnerLabels::default(),
+            lifecycle: RunnerLifecycle::Persistent,
+            limits: RunnerLimits::none(),
+            engine_access: swarm_domain::EngineAccess::Isolated,
+            gpu_access: GpuAccess::None,
+            token: Some(swarm_domain::RegistrationToken::new("AESOHC2S").unwrap()),
+            image: None,
+            replacement: Replacement::Never,
+        };
+
+        let (reconciled, created) = tokio::join!(service.reconcile(), service.create(another));
+
+        assert!(reconciled.is_ok());
+        assert!(created.is_ok());
+        // The one a person asked for was launched first, not made to wait
+        // for the forge to answer about the other.
+        let launched: Vec<String> = runtime
+            .launched()
+            .iter()
+            .map(|spec| {
+                spec.environment
+                    .iter()
+                    .find(|variable| variable.name() == "RUNNER_NAME")
+                    .unwrap()
+                    .value()
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(launched, ["builder", "pool-1"]);
     }
 
     #[tokio::test]

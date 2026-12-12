@@ -350,6 +350,9 @@ impl ForgeAccount for FakeAccount {
         &self,
         scope: &RunnerScope,
     ) -> Result<RegistrationToken, ForgeError> {
+        // Like a forge, it does not answer at once: whatever else is
+        // under way gets to run meanwhile.
+        tokio::task::yield_now().await;
         self.reached()?;
         let mut asked = self.tokens_asked_for.lock().unwrap();
         asked.push(scope.clone());

@@ -8,6 +8,6 @@ import './styles/base.css'
 import { createApp } from 'vue'
 
 import { httpGateway } from './adapters/httpGateway'
-import App from './App.vue'
+import Entrance from './Entrance.vue'
 
-createApp(App, { gateway: httpGateway() }).mount('#app')
+createApp(Entrance, { gateway: httpGateway() }).mount('#app')

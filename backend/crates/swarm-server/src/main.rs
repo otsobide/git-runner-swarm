@@ -3,7 +3,7 @@
 //!
 //! This is the one place that knows which adapters there are. Another
 //! runner image (Gitea's, Forgejo's) is added to [`images`]; another
-//! engine, to [`runtime`].
+//! engine, to [`runtime`]; another account on a forge, to [`account`].
 //!
 //! Run as `git-runner-swarm healthcheck`, it serves nothing: it asks the
 //! panel already serving whether it is up, and exits saying so.
@@ -16,10 +16,10 @@ use std::io::IsTerminal;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use swarm_application::ports::{RunnerImage, RunnerRuntime};
+use swarm_application::ports::{ForgeAccount, RunnerImage, RunnerRuntime};
 use swarm_application::{RunnerImages, RunnerService};
 use swarm_docker::{DockerRuntime, EngineSocket, local_socket, socket_group};
-use swarm_github::GitHubOfficialImage;
+use swarm_github::{GitHubOfficialImage, GitHubTokenAccount};
 use swarm_memory::InMemoryRuntime;
 use tokio::net::TcpListener;
 use tower_http::trace::TraceLayer;
@@ -109,7 +109,11 @@ fn log_filter() -> EnvFilter {
 async fn run() -> Result<(), Box<dyn Error>> {
     let config = Config::from_lookup(|name| std::env::var(name).ok())?;
 
-    let service = Arc::new(RunnerService::new(runtime(&config).await?, images(&config)));
+    let service = RunnerService::new(runtime(&config).await?, images(&config));
+    let service = Arc::new(match account(&config)? {
+        Some(account) => service.with_account(account),
+        None => service,
+    });
     let router = swarm_http::router(
         service,
         config.web_dir.as_deref(),
@@ -187,6 +191,30 @@ fn images(config: &Config) -> RunnerImages {
     RunnerImages::new([
         Arc::new(GitHubOfficialImage::new(config.github_image.clone())) as Arc<dyn RunnerImage>,
     ])
+}
+
+/// The account the panel has on GitHub, if it is given a token: what it
+/// asks GitHub with for registration tokens, for what GitHub says of
+/// each runner, and to forget the runners it deletes. Without a token it
+/// has none, and asks GitHub nothing.
+fn account(config: &Config) -> Result<Option<Arc<dyn ForgeAccount>>, Box<dyn Error>> {
+    let Some(token) = &config.github_token else {
+        return Ok(None);
+    };
+    let account =
+        GitHubTokenAccount::new(token, config.github_api.clone(), config.github_url.clone())?;
+    tracing::info!(
+        api = %config.github_api,
+        runners = %config.github_url,
+        "the panel has an account on GitHub: it asks GitHub for registration tokens, has it forget the runners it deletes, and shows what it says of each"
+    );
+    if !config.github_api.is_encrypted() {
+        tracing::warn!(
+            api = %config.github_api,
+            "the token of the panel's account on GitHub is sent unencrypted, to an API that is not an https one"
+        );
+    }
+    Ok(Some(Arc::new(account)))
 }
 
 /// Resolves when the panel is asked to stop: Ctrl-C, or the SIGTERM

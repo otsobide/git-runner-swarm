@@ -23,7 +23,10 @@ fn panel(hosts: AllowedHosts) -> (Router, TempDir) {
         Arc::new(InMemoryRuntime::new()),
         RunnerImages::default(),
     ));
-    (swarm_http::router(service, Some(web.path()), hosts), web)
+    (
+        swarm_http::router(service, Some(web.path()), hosts, None),
+        web,
+    )
 }
 
 /// Asks `router` for `uri`, as sent to `host` from the page `origin`.

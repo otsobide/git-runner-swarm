@@ -7,6 +7,7 @@ mod api;
 mod dto;
 mod error;
 mod hosts;
+mod login;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -17,6 +18,7 @@ use tower_http::services::{ServeDir, ServeFile};
 
 pub use api::api;
 pub use hosts::AllowedHosts;
+pub use login::Password;
 
 /// The panel's HTTP server: the API under `/api` and, given the directory
 /// the web panel was built into, the panel at every other path.
@@ -29,16 +31,34 @@ pub use hosts::AllowedHosts;
 /// Nothing is answered that is sent to a name the panel is not served as,
 /// or from a page that is not its own: `hosts` says which names it is
 /// served as besides `localhost` and IP addresses.
-pub fn router(service: Arc<RunnerService>, web: Option<&Path>, hosts: AllowedHosts) -> Router {
-    let router = Router::new().nest("/api", api(service));
+///
+/// Given a `password`, the API is answered only to who shows they know
+/// it, by logging in at `/api/session` or by sending it as a bearer
+/// token; all of it but the panel's health and that endpoint, whatever
+/// endpoints it comes to have. The web panel's files are answered to
+/// anyone, as the page that asks for the password is one of them. Which
+/// names the request carries is still checked first.
+pub fn router(
+    service: Arc<RunnerService>,
+    web: Option<&Path>,
+    hosts: AllowedHosts,
+    password: Option<Password>,
+) -> Router {
+    let login = Arc::new(login::Login::new(password));
+    let router = Router::new().nest(
+        "/api",
+        api(service).merge(login::routes(Arc::clone(&login))),
+    );
     let router = match web {
         Some(directory) => router.fallback_service(
             ServeDir::new(directory).fallback(ServeFile::new(directory.join("index.html"))),
         ),
         None => router,
     };
-    router.layer(middleware::from_fn_with_state(
-        Arc::new(hosts),
-        hosts::guard,
-    ))
+    router
+        .layer(middleware::from_fn_with_state(login, login::guard))
+        .layer(middleware::from_fn_with_state(
+            Arc::new(hosts),
+            hosts::guard,
+        ))
 }

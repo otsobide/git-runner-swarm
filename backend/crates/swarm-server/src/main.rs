@@ -114,6 +114,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         service,
         config.web_dir.as_deref(),
         config.allowed_hosts.clone(),
+        None,
     )
     .layer(TraceLayer::new_for_http());
     if !config.allowed_hosts.is_empty() {

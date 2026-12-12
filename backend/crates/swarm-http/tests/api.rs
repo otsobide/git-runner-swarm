@@ -216,6 +216,7 @@ async fn creates_a_runner_running_after_pulling_its_image() {
     assert_eq!(answer.body["labels"], json!(["gpu"]));
     assert_eq!(answer.body["lifecycle"], "persistent");
     assert_eq!(answer.body["status"], "running");
+    assert_eq!(answer.body["registration_failed"], false);
     assert!(
         panel
             .runtime

@@ -39,6 +39,8 @@ pub(crate) struct RunnerResponse {
     image: String,
     status: &'static str,
     exit_code: Option<i64>,
+    /// Whether it last exited because it could not register.
+    registration_failed: bool,
     /// Seconds since the Unix epoch.
     created_at: u64,
 }
@@ -71,6 +73,7 @@ impl From<&Runner> for RunnerResponse {
             image: runner.image().to_string(),
             status: runner.status().as_str(),
             exit_code: runner.exit_code(),
+            registration_failed: runner.could_not_register(),
             created_at: seconds_since_epoch(runner.created_at()),
         }
     }
@@ -513,9 +516,34 @@ mod tests {
                 "image": "ghcr.io/actions/actions-runner:latest",
                 "status": "exited",
                 "exit_code": 1,
+                "registration_failed": false,
                 "created_at": 1_700_000_000,
             })
         );
+    }
+
+    #[test]
+    fn says_when_a_runner_stopped_because_it_could_not_register() {
+        let definition = RunnerDefinition::new(
+            RunnerId::generate(),
+            Forge::GitHub,
+            RunnerScope::parse_url("https://github.com/otsobide/mindweaver").unwrap(),
+            RunnerName::new("builder").unwrap(),
+            RunnerLabels::default(),
+            RunnerLifecycle::Persistent,
+        );
+        let runner = Runner::new(
+            definition,
+            ImageReference::new("ghcr.io/actions/actions-runner:latest").unwrap(),
+            RunnerStatus::Exited,
+            UNIX_EPOCH,
+        )
+        .with_exit_code(Runner::UNREGISTERED_EXIT_CODE);
+
+        let answered = serde_json::to_value(RunnerResponse::from(&runner)).unwrap();
+
+        assert_eq!(answered["exit_code"], 78);
+        assert_eq!(answered["registration_failed"], true);
     }
 
     #[test]

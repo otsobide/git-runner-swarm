@@ -40,6 +40,16 @@ describe('RunnerRow', () => {
     expect(row(aRunner({ status: 'exited', exit_code: 1 })).find('.why').exists()).toBe(false)
   })
 
+  it('says which job a running runner is running, its lamp as any running runner’s', () => {
+    const working = row(aRunner({ busy: true, job: 'test (ubuntu-24.04, 22)' }))
+    const waiting = row(aRunner())
+
+    expect(working.find('.status').text()).toBe('Running job test (ubuntu-24.04, 22)')
+    expect(working.find('.lamp').classes()).toContain('lamp--up')
+    expect(waiting.find('.status').text()).toBe('Running')
+    expect(waiting.find('.lamp').classes()).toContain('lamp--up')
+  })
+
   it('says a runner serving an owner serves every repository', () => {
     const wrapper = row(aRunner({ repository: null, scope: 'owner', lifecycle: 'ephemeral' }))
 
@@ -82,6 +92,66 @@ describe('RunnerRow', () => {
     expect(wrapper.emitted('stop')).toEqual([[runner]])
   })
 
+  it('asks before it stops a runner that is running a job, saying what becomes of the job', async () => {
+    const runner = aRunner({ name: 'builder', busy: true, job: 'build' })
+    const wrapper = row(runner)
+
+    await button(wrapper, 'Stop').trigger('click')
+    expect(wrapper.emitted('stop')).toBeUndefined()
+    expect(wrapper.find('.confirm').text()).toBe('Stop builder? It is running job build, which will be cancelled.')
+    expect(buttons(wrapper)).toEqual(['Stop', 'Keep running'])
+
+    await button(wrapper, 'Stop').trigger('click')
+    expect(wrapper.emitted('stop')).toEqual([[runner]])
+    expect(wrapper.find('.confirm').exists()).toBe(false)
+  })
+
+  it('asks before it stops a runner that is running a job it has no name for', async () => {
+    const runner = aRunner({ name: 'builder', busy: true })
+    const wrapper = row(runner)
+    expect(wrapper.find('.status').text()).toBe('Running a job')
+
+    await button(wrapper, 'Stop').trigger('click')
+    expect(wrapper.emitted('stop')).toBeUndefined()
+    expect(wrapper.find('.confirm').text()).toBe('Stop builder? It is running a job, which will be cancelled.')
+
+    await button(wrapper, 'Stop').trigger('click')
+    expect(wrapper.emitted('stop')).toEqual([[runner]])
+  })
+
+  it('keeps a runner running its job when told to', async () => {
+    const wrapper = row(aRunner({ busy: true, job: 'build' }))
+
+    await button(wrapper, 'Stop').trigger('click')
+    await button(wrapper, 'Keep running').trigger('click')
+
+    expect(buttons(wrapper)).toEqual(['Stop', 'Logs', 'Delete'])
+    expect(wrapper.emitted('stop')).toBeUndefined()
+  })
+
+  it('still asks, of the runner alone, when the job ends while it is asking', async () => {
+    const runner = aRunner({ name: 'builder', busy: true, job: 'build' })
+    const wrapper = row(runner)
+    await button(wrapper, 'Stop').trigger('click')
+
+    await wrapper.setProps({ runner: { ...runner, busy: false, job: null } })
+
+    expect(wrapper.find('.confirm').text()).toBe('Stop builder?')
+    expect(wrapper.emitted('stop')).toBeUndefined()
+  })
+
+  it('gives a question that warns of a job a line of its own, and a plain one none', async () => {
+    const working = row(aRunner({ busy: true, job: 'build' }))
+    const waiting = row(aRunner())
+    expect(working.find('.actions').classes()).not.toContain('actions--warning')
+
+    await button(working, 'Stop').trigger('click')
+    await button(waiting, 'Delete').trigger('click')
+
+    expect(working.find('.actions').classes()).toContain('actions--warning')
+    expect(waiting.find('.actions').classes()).not.toContain('actions--warning')
+  })
+
   it('offers to start a stopped runner', async () => {
     const runner = aRunner({ status: 'exited', exit_code: 0 })
     const wrapper = row(runner)
@@ -98,6 +168,19 @@ describe('RunnerRow', () => {
     await button(wrapper, 'Delete').trigger('click')
     expect(wrapper.emitted('remove')).toBeUndefined()
     expect(wrapper.text()).toContain('Delete builder?')
+
+    await button(wrapper, 'Delete').trigger('click')
+    expect(wrapper.emitted('remove')).toEqual([[runner]])
+  })
+
+  it('says what deleting a runner does to the job it is running', async () => {
+    const runner = aRunner({ name: 'builder', busy: true, job: 'deploy: production' })
+    const wrapper = row(runner)
+
+    await button(wrapper, 'Delete').trigger('click')
+    expect(wrapper.find('.confirm').text()).toBe(
+      'Delete builder? It is running job deploy: production, which will be cancelled.',
+    )
 
     await button(wrapper, 'Delete').trigger('click')
     expect(wrapper.emitted('remove')).toEqual([[runner]])

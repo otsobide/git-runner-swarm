@@ -71,6 +71,74 @@ describe('the panel', () => {
     expect(rowOf(wrapper, 'builder').textContent).toContain('Running')
   })
 
+  it('asks before it stops a runner that is running a job, and stops it only when told to', async () => {
+    const gateway = fleet()
+    Object.assign(gateway.runners.find((runner) => runner.name === 'builder')!, { busy: true, job: 'build' })
+    const stops = () => gateway.calls.filter((call) => call.startsWith('stop'))
+    const wrapper = await open(gateway)
+    expect(rowOf(wrapper, 'builder').textContent).toContain('Running job build')
+    expect(wrapper.find('.counts').text()).toBe('3 running (1 on a job)')
+
+    await clickButton(wrapper, 'Stop', rowOf(wrapper, 'builder'))
+    expect(rowOf(wrapper, 'builder').textContent).toContain(
+      'Stop builder? It is running job build, which will be cancelled.',
+    )
+    await clickButton(wrapper, 'Keep running', rowOf(wrapper, 'builder'))
+    expect(stops()).toEqual([])
+    expect(rowOf(wrapper, 'builder').textContent).toContain('Running job build')
+
+    await clickButton(wrapper, 'Stop', rowOf(wrapper, 'builder'))
+    await clickButton(wrapper, 'Stop', rowOf(wrapper, 'builder'))
+    expect(stops()).toHaveLength(1)
+    expect(rowOf(wrapper, 'builder').textContent).toContain('Stopped')
+    expect(rowOf(wrapper, 'builder').textContent).not.toContain('job build')
+    expect(wrapper.find('.counts').text()).toBe('2 running, 1 stopped')
+  })
+
+  it('stops a runner that is running no job at once, beside one that is', async () => {
+    const gateway = fleet()
+    Object.assign(gateway.runners.find((runner) => runner.name === 'builder')!, { busy: true, job: 'build' })
+    const wrapper = await open(gateway)
+
+    await clickButton(wrapper, 'Stop', rowOf(wrapper, 'shared'))
+
+    expect(rowOf(wrapper, 'shared').textContent).toContain('Stopped')
+    expect(rowOf(wrapper, 'builder').textContent).toContain('Running job build')
+  })
+
+  it('asks before it stops a runner seen at a job it has no name for', async () => {
+    const gateway = fleet()
+    Object.assign(gateway.runners.find((runner) => runner.name === 'builder')!, { busy: true })
+    const wrapper = await open(gateway)
+    expect(rowOf(wrapper, 'builder').textContent).toContain('Running a job')
+    expect(wrapper.find('.counts').text()).toBe('3 running (1 on a job)')
+
+    await clickButton(wrapper, 'Stop', rowOf(wrapper, 'builder'))
+    expect(rowOf(wrapper, 'builder').textContent).toContain(
+      'Stop builder? It is running a job, which will be cancelled.',
+    )
+    await clickButton(wrapper, 'Keep running', rowOf(wrapper, 'builder'))
+
+    expect(gateway.calls.filter((call) => call.startsWith('stop'))).toEqual([])
+  })
+
+  it('says what deleting a runner does to the job it is running, before it deletes it', async () => {
+    const gateway = fleet()
+    Object.assign(gateway.runners.find((runner) => runner.name === 'deployer')!, {
+      busy: true,
+      job: 'deploy: production',
+    })
+    const wrapper = await open(gateway)
+
+    await clickButton(wrapper, 'Delete', rowOf(wrapper, 'deployer'))
+    expect(rowOf(wrapper, 'deployer').textContent).toContain(
+      'Delete deployer? It is running job deploy: production, which will be cancelled.',
+    )
+    await clickButton(wrapper, 'Keep', rowOf(wrapper, 'deployer'))
+
+    expect(racks(wrapper).map((rack) => rack.owner)).toEqual(['acme', 'otsobide'])
+  })
+
   it('deletes a runner once asked again, and its rack with its last runner', async () => {
     const wrapper = await open(fleet())
 
@@ -217,6 +285,21 @@ describe('the panel', () => {
       expect(rowOf(wrapper, 'builder').textContent).toContain('Restarting after exiting with 1')
       expect(rowOf(wrapper, 'builder').querySelector('.lamp')?.classList).toContain('lamp--trouble')
       expect(wrapper.find('.counts').text()).toBe('1 restarting, 2 running')
+    })
+
+    it('shows a runner taking a job, then done with it, without a reload', async () => {
+      const gateway = fleet()
+      const wrapper = await open(gateway)
+      expect(rowOf(wrapper, 'builder').textContent).not.toContain('job')
+
+      Object.assign(gateway.runners[0]!, { busy: true, job: 'test (ubuntu-24.04, 22)' })
+      await vi.advanceTimersByTimeAsync(POLL_EVERY_MS)
+      expect(rowOf(wrapper, 'builder').textContent).toContain('Running job test (ubuntu-24.04, 22)')
+      expect(rowOf(wrapper, 'builder').querySelector('.lamp')?.classList).toContain('lamp--up')
+
+      Object.assign(gateway.runners[0]!, { busy: false, job: null })
+      await vi.advanceTimersByTimeAsync(POLL_EVERY_MS)
+      expect(rowOf(wrapper, 'builder').textContent).not.toContain('job')
     })
 
     it('shows the server down, then the runners again once it is back', async () => {

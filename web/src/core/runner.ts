@@ -154,8 +154,10 @@ export function canStop(runner: Runner): boolean {
 }
 
 /**
- * Whether a runner is running a job now. The one place the panel decides
- * it: whatever needs to know asks here.
+ * Whether a runner is running a job now, which stopping or deleting it
+ * would cancel. The one place the panel decides it: whatever needs to
+ * know (the runner's status in words, the summary's count, what is
+ * asked before it is stopped or deleted) asks here.
  */
 export function isBusy(runner: Runner): boolean {
   return runner.busy
@@ -164,6 +166,15 @@ export function isBusy(runner: Runner): boolean {
 /** The job a busy runner is running, in words: `job build`, or `a job` when its name is not known. */
 export function jobText(runner: Runner): string {
   return runner.job === null ? 'a job' : `job ${runner.job}`
+}
+
+/**
+ * What stopping or deleting a runner now would do to the job it is
+ * running, for the question asked before either; `null` when it runs
+ * none.
+ */
+export function jobWarning(runner: Runner): string | null {
+  return isBusy(runner) ? `It is running ${jobText(runner)}, which will be cancelled.` : null
 }
 
 /** The runners of one owner on one forge. */

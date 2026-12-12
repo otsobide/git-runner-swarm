@@ -10,6 +10,7 @@ import {
   isBusy,
   isFiltering,
   jobText,
+  jobWarning,
   labelsOf,
   limitsText,
   memoryText,
@@ -115,10 +116,18 @@ describe('isBusy', () => {
   })
 })
 
-describe('jobText', () => {
+describe('jobText and jobWarning', () => {
   it('names the job a runner is running, or says a job when it has no name for it', () => {
     expect(jobText(runner({ busy: true, job: 'deploy: production' }))).toBe('job deploy: production')
     expect(jobText(runner({ busy: true }))).toBe('a job')
+  })
+
+  it('warns that a busy runner’s job will be cancelled, and of nothing for an idle one', () => {
+    expect(jobWarning(runner({ busy: true, job: 'build' }))).toBe(
+      'It is running job build, which will be cancelled.',
+    )
+    expect(jobWarning(runner({ busy: true }))).toBe('It is running a job, which will be cancelled.')
+    expect(jobWarning(runner())).toBeNull()
   })
 })
 

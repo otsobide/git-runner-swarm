@@ -68,6 +68,18 @@ unset RUNNER_TOKEN
 exec ./run.sh
 "#;
 
+/// The variable that has the runner print its diagnostic log to its
+/// output, besides writing it to its `_diag` directory. GitHub's image
+/// sets it, for the controller it was made for to collect the log; a
+/// runner of the panel's is told not to.
+///
+/// With it, a runner's output is its diagnostic log and little else:
+/// thousands of lines to a job, among which the few the runner writes for
+/// a person to read (that it listens, the job it takes, how the job
+/// ended) are lost, to who reads its logs and to the panel, which tells
+/// the job a runner is running by them.
+const PRINT_LOG_TO_STDOUT: &str = "ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT";
+
 impl GitHubOfficialImage {
     /// The key the panel knows this image by.
     pub const KEY: &'static str = "github-official";
@@ -119,6 +131,7 @@ impl RunnerImage for GitHubOfficialImage {
                 EnvironmentVariable::plain("RUNNER_LABELS", runner.labels().to_comma_separated()),
                 EnvironmentVariable::plain("RUNNER_EPHEMERAL", ephemeral.to_string()),
                 EnvironmentVariable::secret("RUNNER_TOKEN", token.expose()),
+                EnvironmentVariable::plain(PRINT_LOG_TO_STDOUT, "0"),
             ],
             restart: match runner.lifecycle() {
                 RunnerLifecycle::Persistent => RestartPolicy::UnlessStopped,
@@ -218,6 +231,16 @@ mod tests {
 
         assert_eq!(token.value(), "AESOHC2S");
         assert!(token.is_secret());
+    }
+
+    #[test]
+    fn keeps_the_runners_diagnostic_log_out_of_its_output() {
+        let spec = spec("", RunnerLifecycle::Persistent);
+
+        assert_eq!(
+            variable(&spec, "ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT").value(),
+            "0"
+        );
     }
 
     #[test]

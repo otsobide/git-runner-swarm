@@ -2,24 +2,31 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::SystemTime;
 
 use async_trait::async_trait;
 use swarm_domain::{
-    Forge, ImageReference, LogLine, LogStream, LogTail, RegistrationToken, Runner,
+    Forge, ImageReference, JobName, LogLine, LogStream, LogTail, RegistrationToken, Runner,
     RunnerDefinition, RunnerId, RunnerStatus,
 };
 
 use crate::ports::{
-    EnvironmentVariable, LaunchSpec, RestartPolicy, RunnerImage, RunnerRuntime, RuntimeError,
+    EnvironmentVariable, LaunchSpec, RestartPolicy, RunnerActivity, RunnerImage, RunnerRuntime,
+    RuntimeError,
 };
 
 /// A runner image that starts `<key>:latest` and passes the runner's name
 /// and token in its environment.
+///
+/// Its runner says what it is doing in words of its own, which no real
+/// runner uses: `job: <name>` when it takes a job, `at work` while it is
+/// at one, and `idle` when it waits for one.
 pub(crate) struct FakeImage {
     key: String,
     forge: Forge,
     image: ImageReference,
+    silent: bool,
 }
 
 impl FakeImage {
@@ -28,6 +35,15 @@ impl FakeImage {
             key: key.to_owned(),
             forge,
             image: ImageReference::new(format!("{key}:latest")).unwrap(),
+            silent: false,
+        }
+    }
+
+    /// An image whose runner never says what it is doing.
+    pub(crate) fn silent(key: &str, forge: Forge) -> Self {
+        Self {
+            silent: true,
+            ..Self::new(key, forge)
         }
     }
 }
@@ -60,6 +76,23 @@ impl RunnerImage for FakeImage {
             restart: RestartPolicy::UnlessStopped,
         }
     }
+
+    fn activity(&self, log: &[LogLine]) -> RunnerActivity {
+        if self.silent {
+            return RunnerActivity::Untold;
+        }
+        log.iter()
+            .rev()
+            .find_map(|line| match line.text() {
+                "idle" => Some(RunnerActivity::Idle),
+                "at work" => Some(RunnerActivity::Running(None)),
+                text => {
+                    let job = JobName::new(text.strip_prefix("job: ")?).ok()?;
+                    Some(RunnerActivity::Running(Some(job)))
+                }
+            })
+            .unwrap_or(RunnerActivity::FurtherBack)
+    }
 }
 
 /// A runtime holding runners in memory, which records the images it was
@@ -67,7 +100,8 @@ impl RunnerImage for FakeImage {
 ///
 /// Like an engine, it does not make sure of an image at once: whatever
 /// else is under way gets to run meanwhile, as it would while an engine
-/// answered.
+/// answered. Nor does it read a log at once, and it records how much of
+/// each log it was asked for, and how many it was reading at a time.
 #[derive(Default)]
 pub(crate) struct FakeRuntime {
     runners: Mutex<Vec<Runner>>,
@@ -76,6 +110,10 @@ pub(crate) struct FakeRuntime {
     logs: Mutex<HashMap<RunnerId, Vec<LogLine>>>,
     pulls_fail: bool,
     unreachable: bool,
+    logs_fail: bool,
+    log_reads: Mutex<Vec<u32>>,
+    reading_logs: AtomicUsize,
+    most_logs_read_at_once: AtomicUsize,
 }
 
 impl FakeRuntime {
@@ -100,6 +138,23 @@ impl FakeRuntime {
             unreachable: true,
             ..Self::default()
         }
+    }
+
+    /// The runtime, unable to read any runner's log.
+    pub(crate) fn with_logs_that_cannot_be_read(mut self) -> Self {
+        self.logs_fail = true;
+        self
+    }
+
+    /// How many lines each reading of a log asked for, in the order the
+    /// readings began.
+    pub(crate) fn log_reads(&self) -> Vec<u32> {
+        self.log_reads.lock().unwrap().clone()
+    }
+
+    /// The most logs that were being read at the same time.
+    pub(crate) fn most_logs_read_at_once(&self) -> usize {
+        self.most_logs_read_at_once.load(Ordering::SeqCst)
     }
 
     pub(crate) fn pulled(&self) -> Vec<ImageReference> {
@@ -218,6 +273,16 @@ impl RunnerRuntime for FakeRuntime {
     }
 
     async fn logs(&self, id: RunnerId, tail: LogTail) -> Result<Vec<LogLine>, RuntimeError> {
+        self.log_reads.lock().unwrap().push(tail.lines());
+        let reading = self.reading_logs.fetch_add(1, Ordering::SeqCst) + 1;
+        self.most_logs_read_at_once
+            .fetch_max(reading, Ordering::SeqCst);
+        tokio::task::yield_now().await;
+        self.reading_logs.fetch_sub(1, Ordering::SeqCst);
+
+        if self.logs_fail {
+            return Err(RuntimeError::Failed("the log is gone".to_owned()));
+        }
         if self.runner(id).is_none() {
             return Err(RuntimeError::NotFound(id));
         }

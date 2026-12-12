@@ -16,6 +16,8 @@ and which are failing, and start, stop or delete them.
   status lamp: running, restarting, failed, stopped.
 - **Starts, stops and deletes** runners, and finds them by name, URL,
   owner, repository, status or label.
+- **Says which job each runner is running**, and asks before stopping
+  or deleting a runner in the middle of one.
 - **Shows each runner's logs**, kept current, so a runner that fails
   says why.
 - **Limits** the CPU and memory each runner may use, and, only when

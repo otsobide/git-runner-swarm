@@ -16,6 +16,10 @@ use swarm_domain::{
 
 /// A runner, as the API answers it.
 #[derive(Debug, Serialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a yes or no of the API's own, not one state told in parts"
+)]
 pub(crate) struct RunnerResponse {
     id: String,
     forge: &'static str,
@@ -43,6 +47,11 @@ pub(crate) struct RunnerResponse {
     registration_failed: bool,
     /// Seconds since the Unix epoch.
     created_at: u64,
+    /// Whether it is running a job, as far as its log tells.
+    busy: bool,
+    /// The name of the job it is running, as it says in its log; `null`
+    /// when it runs none, or when its name cannot be told.
+    job: Option<String>,
 }
 
 impl From<&Runner> for RunnerResponse {
@@ -75,6 +84,8 @@ impl From<&Runner> for RunnerResponse {
             exit_code: runner.exit_code(),
             registration_failed: runner.could_not_register(),
             created_at: seconds_since_epoch(runner.created_at()),
+            busy: runner.is_busy(),
+            job: runner.job().map(ToString::to_string),
         }
     }
 }
@@ -518,7 +529,48 @@ mod tests {
                 "exit_code": 1,
                 "registration_failed": false,
                 "created_at": 1_700_000_000,
+                "busy": false,
+                "job": null,
             })
+        );
+    }
+
+    #[test]
+    fn answers_whether_a_runner_is_running_a_job_and_which_when_it_is_named() {
+        let running = || {
+            Runner::new(
+                RunnerDefinition::new(
+                    RunnerId::generate(),
+                    Forge::GitHub,
+                    RunnerScope::parse_url("https://github.com/otsobide/mindweaver").unwrap(),
+                    RunnerName::new("builder").unwrap(),
+                    RunnerLabels::default(),
+                    RunnerLifecycle::Persistent,
+                ),
+                ImageReference::new("ghcr.io/actions/actions-runner:latest").unwrap(),
+                RunnerStatus::Running,
+                UNIX_EPOCH,
+            )
+        };
+        let answer = |runner: &Runner| serde_json::to_value(RunnerResponse::from(runner)).unwrap();
+
+        let named = answer(
+            &running().with_job(swarm_domain::JobName::new("test (ubuntu-24.04, 22)").unwrap()),
+        );
+        let unnamed = answer(&running().with_unnamed_job());
+        let waiting = answer(&running());
+
+        assert_eq!(
+            (&named["busy"], &named["job"]),
+            (&json!(true), &json!("test (ubuntu-24.04, 22)"))
+        );
+        assert_eq!(
+            (&unnamed["busy"], &unnamed["job"]),
+            (&json!(true), &Value::Null)
+        );
+        assert_eq!(
+            (&waiting["busy"], &waiting["job"]),
+            (&json!(false), &Value::Null)
         );
     }
 

@@ -1,7 +1,17 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 
-import { canStart, canStop, createdAgo, healthOf, limitsText, type Runner, statusText } from '../core/runner'
+import {
+  canStart,
+  canStop,
+  createdAgo,
+  healthOf,
+  isBusy,
+  jobWarning,
+  limitsText,
+  type Runner,
+  statusText,
+} from '../core/runner'
 import StatusLamp from './StatusLamp.vue'
 
 const props = defineProps<{ runner: Runner; busy: boolean }>()
@@ -16,6 +26,32 @@ function remove() {
   confirming.value = false
   emit('remove', props.runner)
 }
+
+/**
+ * Stopping asks once more too, but only of a runner that is running a
+ * job, which stopping cancels. An idle runner is stopped at once: it
+ * loses nothing, and can be started again.
+ */
+const stopping = ref(false)
+
+function askToStop() {
+  if (isBusy(props.runner)) stopping.value = true
+  else emit('stop', props.runner)
+}
+
+function stop() {
+  stopping.value = false
+  emit('stop', props.runner)
+}
+
+/** The question asked before `action`, saying what becomes of the runner's job if it runs one. */
+function question(action: 'Stop' | 'Delete'): string {
+  const warning = jobWarning(props.runner)
+  return warning === null ? `${action} ${props.runner.name}?` : `${action} ${props.runner.name}? ${warning}`
+}
+
+/** Whether a question is being asked that warns of a job: a sentence, which is given a line of its own. */
+const warning = computed(() => (confirming.value || stopping.value) && isBusy(props.runner))
 </script>
 
 <template>
@@ -45,14 +81,19 @@ function remove() {
 
     <p class="created soft">Created {{ createdAgo(runner) }}</p>
 
-    <div class="actions">
+    <div class="actions" :class="{ 'actions--warning': warning }">
       <template v-if="confirming">
-        <span class="confirm">Delete {{ runner.name }}?</span>
+        <span class="confirm">{{ question('Delete') }}</span>
         <button class="button button--danger" type="button" :disabled="busy" @click="remove">Delete</button>
         <button class="button" type="button" @click="confirming = false">Keep</button>
       </template>
+      <template v-else-if="stopping">
+        <span class="confirm">{{ question('Stop') }}</span>
+        <button class="button button--danger" type="button" :disabled="busy" @click="stop">Stop</button>
+        <button class="button" type="button" @click="stopping = false">Keep running</button>
+      </template>
       <template v-else>
-        <button v-if="canStop(runner)" class="button" type="button" :disabled="busy" @click="emit('stop', runner)">
+        <button v-if="canStop(runner)" class="button" type="button" :disabled="busy" @click="askToStop">
           Stop
         </button>
         <button v-if="canStart(runner)" class="button" type="button" :disabled="busy" @click="emit('start', runner)">
@@ -98,6 +139,7 @@ function remove() {
 
 .status {
   color: var(--ink-soft);
+  overflow-wrap: anywhere;
 }
 
 .row--down .status,
@@ -134,6 +176,16 @@ function remove() {
   gap: var(--space-2);
 }
 
+/* A question that warns of a job is a sentence: under the runner, on a
+   line of its own, it leaves the rest of the row where it was. */
+.actions--warning {
+  grid-column: 2 / -1;
+}
+
+.actions .button {
+  flex: none;
+}
+
 @media (max-width: 52rem) {
   .row {
     grid-template-columns: auto 1fr;
@@ -144,6 +196,7 @@ function remove() {
   }
 
   .actions {
+    flex-wrap: wrap;
     justify-content: flex-start;
   }
 

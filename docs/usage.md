@@ -297,8 +297,9 @@ takes.
 
 ![The panel, listing the runners of two organizations](images/runners.png)
 
-At the top, a lamp per runner, worst first, and the counts in words:
-the state of every runner at a glance. Below, one rack per owner (the
+At the top, a lamp per runner, worst first, and the counts in words,
+with how many of the running runners are on a job: the state of every
+runner at a glance. Below, one rack per owner (the
 organization or user in the runner's URL), owners in alphabetical order,
 each rack's runners newest first.
 
@@ -310,6 +311,8 @@ be done with it.
 | Lamp   | Status                              | What it means                                                                                     |
 | ------ | ----------------------------------- | ------------------------------------------------------------------------------------------------- |
 | green  | Running                             | The container runs: the runner is registered, or registering.                                     |
+| green  | Running job *name*                  | The runner is running that job, named as its workflow names it.                                   |
+| green  | Running a job                       | The runner is running a job the panel cannot name: a runner created by an earlier version.        |
 | amber, blinking | Restarting after exiting with *n* | The runner exited with code *n* and Docker is starting it again, over and over. Something is wrong. |
 | red    | Could not register                  | GitHub refused the runner's token, or could not be reached. The runner is stopped; its logs say why. |
 | red    | Failed, exited with *n*             | The runner exited with code *n* and will not be restarted.                                        |
@@ -322,8 +325,26 @@ The status is the container's, not GitHub's: a runner can run in its
 container while GitHub shows it offline, for example while it is still
 registering, or when it cannot reach GitHub.
 
+Which job a runner is running is the runner's own word, and needs
+nothing of GitHub: the runner logs a line when it takes a job and
+another when the job is done, and the panel reads the last of them. A
+job of a matrix is named with its values, as GitHub names it: *Running
+job test (ubuntu-24.04, 22)*. The lamp stays green either way: its
+colour says how the container is doing, not how much work it has. A
+runner shown as plain *Running* is waiting for a job, or still
+registering; rarely, it is one whose job the panel could not tell (see
+[Troubleshooting](#troubleshooting)).
+
+A runner created by an earlier version of the panel shows *Running a
+job*, without a name. It prints its diagnostic log among its own lines,
+thousands of lines to a job, and the one that named the job is soon far
+behind them: the panel knows by them that a job is being run, not which.
+Runners created now are told to keep that log to their files, and name
+their jobs; to have an older runner do so, delete it and create it
+again.
+
 The panel asks for the runners again every five seconds, so what a
-runner does on its own (finish its job, fail) shows within a few
+runner does on its own (take a job, finish it, fail) shows within a few
 seconds, without reloading.
 
 It follows the system's light or dark appearance, and works on a phone:
@@ -352,6 +373,23 @@ top always count every runner, filtered or not.
 the job it is running, before it is killed. GitHub shows it offline
 until it is started again. Docker does not restart a stopped runner,
 not even after a reboot.
+
+So **Stop** on a runner that is running a job asks first, in the row:
+*Stop builder? It is running job build, which will be cancelled.* (or
+*a job*, of a job the panel cannot name).
+**Stop** then stops it, and its job ends there, unfinished: GitHub
+shows it as cancelled or failed, and does not run it again unless it is
+re-run there. **Keep running** leaves the runner at its job. A runner
+that is running no job is stopped at once, as stopping it loses nothing.
+
+Deleting a runner cancels its job as stopping it does, so the question
+**Delete** asks of every runner (below) says the same of one that is
+running a job: *Delete builder? It is running job build, which will be
+cancelled.*
+
+Either question is asked of what the panel last read, which is up to
+five seconds old: a runner that took a job in the last few seconds can
+still be stopped, or deleted, without a word of it.
 
 **Start** starts a stopped runner's container again. It needs no new
 token: the runner's registration is kept in its container. A runner
@@ -400,6 +438,13 @@ few seconds. Scrolled up, the log stays where it was. The **Logs**
 button is there whatever the runner is doing, so a runner that failed
 or keeps restarting can say why.
 
+A runner writes little there: that it listens, each job it takes, and
+how the job ended. Its diagnostic log, which says a great deal more, is
+kept in its container, in `/home/runner/_diag` (`docker exec
+git-runner-swarm-<id> ls _diag`). A runner created by an earlier version
+of the panel prints it into its logs as well, thousands of lines to a
+job.
+
 ![The logs of a runner, beside the panel](images/runner-logs.png)
 
 From a shell, a runner's container is `git-runner-swarm-<id>`, its id being the one
@@ -444,6 +489,20 @@ again each time, until it is stopped or deleted.
 **A runner shows *Running* but GitHub shows it *Offline*.** It may
 still be registering (give it a few seconds), or it cannot reach
 GitHub: check its logs, and the host's network.
+
+**A runner is at work on a job, but shows plain *Running*.** It took
+the job within the last five seconds, or the panel could not tell: it
+reads the runner's own `Running job: …` line near the end of its
+**Logs**, and finds none when the runner's image (`GRS_GITHUB_IMAGE`)
+does not log as GitHub's runner does, or sends what the runner writes
+elsewhere. Such a runner is stopped without a question, so look at its
+logs, or at the job on GitHub, before stopping it.
+
+**A runner shows *Running a job*, and never the job's name.** It was
+created by an earlier version of the panel, and prints its diagnostic
+log into its logs (lines starting `[RUNNER` and `[WORKER`), which
+buries the line naming the job. The panel still asks before stopping
+it. Delete it and create it again for a runner that names its jobs.
 
 **Creating a runner fails with *already serves*.** Another runner in the
 panel has that name for that URL, ignoring case. Choose another name, or

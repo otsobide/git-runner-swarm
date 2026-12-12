@@ -1,9 +1,10 @@
 use std::time::SystemTime;
 
-use crate::{ImageReference, RunnerDefinition, RunnerId, RunnerStatus};
+use crate::{ImageReference, JobName, RunnerDefinition, RunnerId, RunnerStatus};
 
-/// A runner as it is: what it was asked to be, the image it runs, and the
-/// state its container is in.
+/// A runner as it is: what it was asked to be, the image it runs, the
+/// state its container is in, and whether it is running a job, and
+/// which, when that could be told.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Runner {
     definition: RunnerDefinition,
@@ -11,6 +12,8 @@ pub struct Runner {
     status: RunnerStatus,
     exit_code: Option<i64>,
     created_at: SystemTime,
+    busy: bool,
+    job: Option<JobName>,
 }
 
 impl Runner {
@@ -33,6 +36,8 @@ impl Runner {
             status,
             exit_code: None,
             created_at,
+            busy: false,
+            job: None,
         }
     }
 
@@ -77,6 +82,46 @@ impl Runner {
     pub fn created_at(&self) -> SystemTime {
         self.created_at
     }
+
+    /// The runner, running `job`.
+    ///
+    /// Only a running runner runs a job: one that is stopped, paused or
+    /// being restarted is left without one, whatever it is given, so no
+    /// runner is ever said to be at work in a container that is not.
+    #[must_use]
+    pub fn with_job(mut self, job: JobName) -> Self {
+        if self.status == RunnerStatus::Running {
+            self.busy = true;
+            self.job = Some(job);
+        }
+        self
+    }
+
+    /// The runner, running a job whose name could not be told: it is
+    /// seen to be at work, and what it called the job is out of sight.
+    /// As with [`Runner::with_job`], only a running runner runs one.
+    #[must_use]
+    pub fn with_unnamed_job(mut self) -> Self {
+        if self.status == RunnerStatus::Running {
+            self.busy = true;
+        }
+        self
+    }
+
+    /// Whether the runner is running a job, as far as could be told:
+    /// what stopping it would cancel. `false` says no more than that it
+    /// was not seen to run one: it may be waiting for a job, or be a
+    /// runner whose work cannot be told from outside it.
+    pub fn is_busy(&self) -> bool {
+        self.busy
+    }
+
+    /// The name of the job the runner is running, when it runs one and
+    /// its name could be told. A busy runner may have none: see
+    /// [`Runner::with_unnamed_job`].
+    pub fn job(&self) -> Option<&JobName> {
+        self.job.as_ref()
+    }
 }
 
 #[cfg(test)]
@@ -110,6 +155,8 @@ mod tests {
         assert_eq!(runner.id(), id);
         assert_eq!(runner.status(), RunnerStatus::Running);
         assert_eq!(runner.exit_code(), None);
+        assert!(!runner.is_busy());
+        assert_eq!(runner.job(), None);
     }
 
     #[test]
@@ -147,5 +194,59 @@ mod tests {
         assert!(!exited(1).could_not_register());
         assert!(!exited(0).could_not_register());
         assert!(!running.could_not_register());
+    }
+
+    #[test]
+    fn runs_the_job_it_is_given_while_it_is_running() {
+        let job = JobName::new("test (ubuntu-24.04, 22)").unwrap();
+
+        let runner = Runner::new(
+            definition(),
+            ImageReference::new("ghcr.io/actions/actions-runner:latest").unwrap(),
+            RunnerStatus::Running,
+            SystemTime::UNIX_EPOCH,
+        )
+        .with_job(job.clone());
+
+        assert!(runner.is_busy());
+        assert_eq!(runner.job(), Some(&job));
+    }
+
+    #[test]
+    fn runs_a_job_it_has_no_name_for() {
+        let runner = Runner::new(
+            definition(),
+            ImageReference::new("ghcr.io/actions/actions-runner:latest").unwrap(),
+            RunnerStatus::Running,
+            SystemTime::UNIX_EPOCH,
+        )
+        .with_unnamed_job();
+
+        assert!(runner.is_busy());
+        assert_eq!(runner.job(), None);
+    }
+
+    #[test]
+    fn runs_no_job_unless_it_is_running() {
+        let not_running = RunnerStatus::ALL
+            .into_iter()
+            .filter(|status| *status != RunnerStatus::Running);
+
+        for status in not_running {
+            let stopped = || {
+                Runner::new(
+                    definition(),
+                    ImageReference::new("ghcr.io/actions/actions-runner:latest").unwrap(),
+                    status,
+                    SystemTime::UNIX_EPOCH,
+                )
+            };
+            let named = stopped().with_job(JobName::new("build").unwrap());
+            let unnamed = stopped().with_unnamed_job();
+
+            assert_eq!(named.job(), None, "{status:?}");
+            assert!(!named.is_busy(), "{status:?}");
+            assert!(!unnamed.is_busy(), "{status:?}");
+        }
     }
 }

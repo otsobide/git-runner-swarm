@@ -41,6 +41,8 @@ function expectRunner(value: Runner) {
       'exit_code',
       'registration_failed',
       'created_at',
+      'busy',
+      'job',
     ].sort(),
   )
   expect(value.id).toMatch(/^[0-9a-f-]{36}$/)
@@ -57,6 +59,11 @@ function expectRunner(value: Runner) {
   expect(value.exit_code === null || Number.isInteger(value.exit_code)).toBe(true)
   expect(typeof value.registration_failed).toBe('boolean')
   expect(Number.isInteger(value.created_at)).toBe(true)
+  expect(typeof value.busy).toBe('boolean')
+  expect(value.job === null || (typeof value.job === 'string' && value.job !== '')).toBe(true)
+  // A job is named only of a runner that is running one, and only a running runner runs one.
+  expect(value.job === null || value.busy).toBe(true)
+  expect(!value.busy || value.status === 'running').toBe(true)
 }
 
 function expectImage(value: RunnerImage) {

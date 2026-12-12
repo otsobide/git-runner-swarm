@@ -1,6 +1,7 @@
 use std::fmt;
 use std::sync::Arc;
 
+use futures_util::future::join_all;
 use futures_util::lock::Mutex;
 use swarm_domain::{
     EngineAccess, Forge, GpuAccess, LogLine, LogTail, RegistrationToken, Runner, RunnerDefinition,
@@ -10,7 +11,17 @@ use swarm_domain::{
 use thiserror::Error;
 
 use crate::RunnerImages;
-use crate::ports::{RunnerImage, RunnerRuntime, RuntimeError};
+use crate::ports::{RunnerActivity, RunnerImage, RunnerRuntime, RuntimeError};
+
+/// How many of a runner's latest log lines are read first to tell
+/// whether it runs a job: as many as are read to show a log. This is
+/// read of every running runner each time runners are listed, and nearly
+/// always tells.
+const JOB_LOG_LINES: u32 = LogTail::DEFAULT_LINES;
+
+/// How many times more of a runner's log is read each time what was read
+/// does not tell, while the log holds more.
+const JOB_LOG_GROWTH: u32 = 5;
 
 /// What the panel does with runners: each method is one use case.
 pub struct RunnerService {
@@ -164,6 +175,13 @@ impl RunnerService {
     /// stopped first, and listed as it then is: see
     /// [`Runner::could_not_register`].
     ///
+    /// Each running runner listed says whether it runs a job, and which,
+    /// as its image reads it in the latest lines the runner logged. That
+    /// is one more question to the runtime per running runner the filter
+    /// matches, all asked at once; a runner whose log cannot be read, or
+    /// does not tell, is listed as running none, never a reason to fail
+    /// the list.
+    ///
     /// # Errors
     ///
     /// When the runtime cannot list its runners, or stop one that could
@@ -183,22 +201,26 @@ impl RunnerService {
                     .cmp(b.definition().name().as_str())
             })
         });
-        Ok(runners)
+        Ok(join_all(runners.into_iter().map(|runner| self.with_job(runner))).await)
     }
 
-    /// The runner with this id.
+    /// The runner with this id, with the job it runs if it is running
+    /// and its log tells.
     ///
     /// # Errors
     ///
     /// When there is no such runner, or the runtime cannot be asked.
     pub async fn get(&self, id: RunnerId) -> Result<Runner, RunnerError> {
-        self.runtime
+        let runner = self
+            .runtime
             .find(id)
             .await?
-            .ok_or(RunnerError::NotFound(id))
+            .ok_or(RunnerError::NotFound(id))?;
+        Ok(self.with_job(runner).await)
     }
 
-    /// Starts a stopped runner, and answers it as it is once started.
+    /// Starts a stopped runner, and answers it as it is once started,
+    /// as [`RunnerService::get`] does.
     ///
     /// # Errors
     ///
@@ -208,8 +230,9 @@ impl RunnerService {
         self.get(id).await
     }
 
-    /// Stops a runner, and answers it as it is once stopped. Its forge
-    /// lists it as offline until it is started again.
+    /// Stops a runner, and answers it as it is once stopped. A job it
+    /// was running is cancelled. Its forge lists it as offline until it
+    /// is started again.
     ///
     /// # Errors
     ///
@@ -276,6 +299,62 @@ impl RunnerService {
         self.runtime.list().await
     }
 
+    /// The runner, with the job it runs if it is running and that can be
+    /// told. Only a running runner is asked about: no other runs a job.
+    async fn with_job(&self, runner: Runner) -> Runner {
+        if runner.status() != RunnerStatus::Running {
+            return runner;
+        }
+        match self.activity_of(&runner).await {
+            RunnerActivity::Running(Some(job)) => runner.with_job(job),
+            RunnerActivity::Running(None) => runner.with_unnamed_job(),
+            RunnerActivity::Idle | RunnerActivity::FurtherBack | RunnerActivity::Untold => runner,
+        }
+    }
+
+    /// What a running runner is doing, as its image reads it in the
+    /// latest lines the runner logged.
+    ///
+    /// What tells is nearly always among the runner's last lines, so a
+    /// log's latest [`JOB_LOG_LINES`] are read first. That is no
+    /// promise, so when they do not tell and the log holds more, more is
+    /// read, [`JOB_LOG_GROWTH`] times as much each time, up to the most
+    /// a log is read at once ([`LogTail::MAX_LINES`]). A runner whose
+    /// log still does not tell is answered as one that cannot be told,
+    /// rather than read without end.
+    ///
+    /// A runner seen at work on a job it named further back is not read
+    /// further for the name: such a runner writes thousands of lines a
+    /// job, and its name would be found for the job's first seconds
+    /// only, at the price of reading that much of every such runner on
+    /// every list. That it runs a job is what is asked before it is
+    /// stopped; the name would only be shown.
+    ///
+    /// A log that cannot be read (its runner deleted since it was listed,
+    /// an engine that stopped answering) tells nothing either, and fails
+    /// nothing: what asked for the runner gets the runner.
+    async fn activity_of(&self, runner: &Runner) -> RunnerActivity {
+        let Some(image) = self.images.for_runner(runner) else {
+            return RunnerActivity::Untold;
+        };
+        let mut lines = JOB_LOG_LINES;
+        loop {
+            let Ok(tail) = LogTail::new(lines) else {
+                return RunnerActivity::Untold;
+            };
+            let Ok(log) = self.runtime.logs(runner.id(), tail).await else {
+                return RunnerActivity::Untold;
+            };
+            let activity = image.activity(&log);
+            let read_whole = log.len() < lines as usize;
+            if activity != RunnerActivity::FurtherBack || read_whole || lines >= LogTail::MAX_LINES
+            {
+                return activity;
+            }
+            lines = lines.saturating_mul(JOB_LOG_GROWTH).min(LogTail::MAX_LINES);
+        }
+    }
+
     fn image_for(&self, forge: Forge, key: Option<&str>) -> Result<&dyn RunnerImage, RunnerError> {
         let Some(key) = key else {
             return self
@@ -302,7 +381,7 @@ impl RunnerService {
 mod tests {
     use std::time::{Duration, SystemTime};
 
-    use swarm_domain::{ImageReference, OwnerName};
+    use swarm_domain::{ImageReference, JobName, OwnerName};
 
     use super::*;
     use crate::testing::{FakeImage, FakeRuntime};
@@ -350,6 +429,11 @@ mod tests {
             RunnerStatus::Running,
             SystemTime::UNIX_EPOCH + Duration::from_secs(created_secs),
         )
+    }
+
+    /// Lines a runner writes that say nothing of a job.
+    fn chatter(lines: usize) -> Vec<&'static str> {
+        vec!["still connected"; lines]
     }
 
     fn names(runners: &[Runner]) -> Vec<&str> {
@@ -713,6 +797,196 @@ mod tests {
         service(&runtime).delete(runner.id()).await.unwrap();
 
         assert_eq!(runtime.runner(runner.id()), None);
+    }
+
+    #[tokio::test]
+    async fn lists_a_running_runner_with_the_job_its_log_says_it_runs() {
+        let runner = existing("https://github.com/otsobide/mindweaver", "builder");
+        let runtime = Arc::new(FakeRuntime::holding([runner.clone()]));
+        runtime.logged(runner.id(), ["idle", "job: test (ubuntu-24.04, 22)"]);
+
+        let runners = service(&runtime).list(&RunnerFilter::any()).await.unwrap();
+
+        assert!(runners[0].is_busy());
+        assert_eq!(
+            runners[0].job().map(JobName::as_str),
+            Some("test (ubuntu-24.04, 22)")
+        );
+    }
+
+    #[tokio::test]
+    async fn lists_a_runner_seen_at_work_as_busy_though_its_jobs_name_is_out_of_sight() {
+        let runner = existing("https://github.com/otsobide/mindweaver", "builder");
+        let runtime = Arc::new(FakeRuntime::holding([runner.clone()]));
+        runtime.logged(runner.id(), ["idle", "job: deploy"]);
+        runtime.logged(runner.id(), vec!["at work"; 250]);
+
+        let runners = service(&runtime).list(&RunnerFilter::any()).await.unwrap();
+
+        assert!(runners[0].is_busy());
+        assert_eq!(runners[0].job(), None);
+        assert_eq!(runtime.log_reads(), [200]);
+    }
+
+    #[tokio::test]
+    async fn lists_a_runner_done_with_its_job_without_one() {
+        let runner = existing("https://github.com/otsobide/mindweaver", "builder");
+        let runtime = Arc::new(FakeRuntime::holding([runner.clone()]));
+        runtime.logged(runner.id(), ["idle", "job: build", "idle"]);
+
+        let runners = service(&runtime).list(&RunnerFilter::any()).await.unwrap();
+
+        assert!(!runners[0].is_busy());
+        assert_eq!(runners[0].job(), None);
+    }
+
+    #[tokio::test]
+    async fn says_no_job_of_a_runner_that_is_not_running_and_does_not_read_its_log() {
+        let runner = existing("https://github.com/otsobide/mindweaver", "builder");
+        let runtime = Arc::new(FakeRuntime::holding([runner.clone()]));
+        runtime.logged(runner.id(), ["job: build"]);
+        let service = service(&runtime);
+
+        let stopped = service.stop(runner.id()).await.unwrap();
+        let listed = service.list(&RunnerFilter::any()).await.unwrap();
+
+        assert!(!stopped.is_busy());
+        assert_eq!(stopped.job(), None);
+        assert!(!listed[0].is_busy());
+        assert_eq!(runtime.log_reads(), [] as [u32; 0]);
+    }
+
+    #[tokio::test]
+    async fn gets_and_starts_a_runner_with_the_job_it_runs() {
+        let runner = existing("https://github.com/otsobide/mindweaver", "builder");
+        let runtime = Arc::new(FakeRuntime::holding([runner.clone()]));
+        runtime.logged(runner.id(), ["job: build"]);
+        let service = service(&runtime);
+
+        let got = service.get(runner.id()).await.unwrap();
+        service.stop(runner.id()).await.unwrap();
+        let started = service.start(runner.id()).await.unwrap();
+
+        assert_eq!(got.job().map(JobName::as_str), Some("build"));
+        assert_eq!(started.job().map(JobName::as_str), Some("build"));
+    }
+
+    #[tokio::test]
+    async fn lists_a_runner_whose_log_cannot_be_read_without_a_job() {
+        let runner = existing("https://github.com/otsobide/mindweaver", "builder");
+        let runtime =
+            Arc::new(FakeRuntime::holding([runner.clone()]).with_logs_that_cannot_be_read());
+        runtime.logged(runner.id(), ["job: build"]);
+        let service = service(&runtime);
+
+        let listed = service.list(&RunnerFilter::any()).await.unwrap();
+        let got = service.get(runner.id()).await.unwrap();
+
+        assert_eq!(names(&listed), ["builder"]);
+        assert!(!listed[0].is_busy());
+        assert!(!got.is_busy());
+    }
+
+    #[tokio::test]
+    async fn reads_only_a_runners_latest_lines_when_they_say_what_it_does() {
+        let busy = existing("https://github.com/otsobide/mindweaver", "busy");
+        let idle = existing("https://github.com/otsobide/mindweaver", "idle");
+        let runtime = Arc::new(FakeRuntime::holding([busy.clone(), idle.clone()]));
+        runtime.logged(busy.id(), ["job: build"]);
+        runtime.logged(idle.id(), ["idle"]);
+        runtime.logged(idle.id(), chatter(1000));
+        runtime.logged(idle.id(), ["idle"]);
+
+        service(&runtime).list(&RunnerFilter::any()).await.unwrap();
+
+        assert_eq!(runtime.log_reads(), [200, 200]);
+    }
+
+    #[tokio::test]
+    async fn reads_further_back_when_a_runners_latest_lines_do_not_tell() {
+        let runner = existing("https://github.com/otsobide/mindweaver", "builder");
+        let runtime = Arc::new(FakeRuntime::holding([runner.clone()]));
+        runtime.logged(runner.id(), ["job: deploy"]);
+        runtime.logged(runner.id(), chatter(250));
+
+        let got = service(&runtime).get(runner.id()).await.unwrap();
+
+        assert_eq!(got.job().map(JobName::as_str), Some("deploy"));
+        assert_eq!(runtime.log_reads(), [200, 1000]);
+    }
+
+    #[tokio::test]
+    async fn cannot_tell_the_job_of_a_runner_that_wrote_too_much_since_it_took_it() {
+        let runner = existing("https://github.com/otsobide/mindweaver", "builder");
+        let runtime = Arc::new(FakeRuntime::holding([runner.clone()]));
+        runtime.logged(runner.id(), ["job: deploy"]);
+        runtime.logged(runner.id(), chatter(LogTail::MAX_LINES as usize));
+
+        let got = service(&runtime).get(runner.id()).await.unwrap();
+
+        assert!(!got.is_busy());
+        assert_eq!(runtime.log_reads(), [200, 1000, 5000]);
+    }
+
+    #[tokio::test]
+    async fn reads_no_further_into_a_log_it_has_read_whole() {
+        let runner = existing("https://github.com/otsobide/mindweaver", "builder");
+        let runtime = Arc::new(FakeRuntime::holding([runner.clone()]));
+        runtime.logged(runner.id(), chatter(199));
+
+        let got = service(&runtime).get(runner.id()).await.unwrap();
+
+        assert!(!got.is_busy());
+        assert_eq!(runtime.log_reads(), [200]);
+    }
+
+    #[tokio::test]
+    async fn reads_no_further_into_the_log_of_a_runner_whose_image_never_says() {
+        let runner = existing("https://github.com/otsobide/mindweaver", "builder");
+        let runtime = Arc::new(FakeRuntime::holding([runner.clone()]));
+        runtime.logged(runner.id(), ["job: build"]);
+        runtime.logged(runner.id(), chatter(250));
+        let service = RunnerService::new(
+            runtime.clone(),
+            RunnerImages::new([
+                Arc::new(FakeImage::silent("github-official", Forge::GitHub))
+                    as Arc<dyn RunnerImage>,
+            ]),
+        );
+
+        let got = service.get(runner.id()).await.unwrap();
+
+        assert!(!got.is_busy());
+        assert_eq!(runtime.log_reads(), [200]);
+    }
+
+    #[tokio::test]
+    async fn reads_no_log_of_a_runner_of_a_forge_it_has_no_image_for() {
+        let runner = existing("https://github.com/otsobide/mindweaver", "builder");
+        let runtime = Arc::new(FakeRuntime::holding([runner.clone()]));
+        runtime.logged(runner.id(), ["job: build"]);
+        let service = RunnerService::new(runtime.clone(), RunnerImages::default());
+
+        let got = service.get(runner.id()).await.unwrap();
+
+        assert!(!got.is_busy());
+        assert_eq!(runtime.log_reads(), [] as [u32; 0]);
+    }
+
+    #[tokio::test]
+    async fn reads_the_logs_of_the_runners_it_lists_at_once_and_of_no_other() {
+        let runtime = Arc::new(FakeRuntime::holding([
+            existing("https://github.com/otsobide/mindweaver", "a"),
+            existing("https://github.com/otsobide/mindweaver", "b"),
+            existing("https://github.com/otsobide/mindweaver", "c"),
+            existing("https://github.com/someone/else", "d"),
+        ]));
+        let filter = RunnerFilter::any().with_owner(OwnerName::new("otsobide").unwrap());
+
+        service(&runtime).list(&filter).await.unwrap();
+
+        assert_eq!(runtime.log_reads().len(), 3);
+        assert_eq!(runtime.most_logs_read_at_once(), 3);
     }
 
     #[tokio::test]

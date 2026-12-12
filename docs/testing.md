@@ -52,6 +52,10 @@ Worth knowing about:
   registers once, passes labels and `--ephemeral` only when asked,
   hides the token from the runner, and exits as a runner that could not
   register when it cannot, even stopped while it tries.
+- `swarm-github/src/activity.rs` reads logs as GitHub's runner writes
+  them, case by case: which job a runner is running, if any, whatever
+  the job is named and whatever else the runner wrote, its diagnostic
+  log for one.
 - `swarm-docker/tests/docker_runtime.rs` runs the Docker runtime against
   the engine.
 - `swarm-http/tests/` drives the router with requests, against the
@@ -123,6 +127,7 @@ panel.
 | `persistence.spec.ts` | Runners outliving the panel: restarted, it finds them again.                                                      |
 | `logs.spec.ts`        | A runner's logs from its row: what its container wrote, kept current while open, and why a runner failed.         |
 | `login.spec.ts`       | A panel given a password: its API refused, and the login form shown, to who has not logged in; a wrong password; logging in, creating a runner and logging out; a script let in by the password; the form back once the panel was restarted. |
+| `jobs.spec.ts`        | The job a runner is running, said in its row and by the API; **Stop** asking first, and declined; a runner at no job stopped at once; **Delete** saying what becomes of the job; a runner that prints its diagnostic log known to be at a job, unnamed; runners started told not to print it. |
 
 **The stand-in runner image** is laid out like GitHub's (a `runner`
 user, `/home/runner`, `config.sh` and `run.sh`), so the panel's own
@@ -134,7 +139,19 @@ network:
   fails the way GitHub refuses one;
 - `run.sh` writes its environment to `run.env`, then runs until it is
   stopped, or, for an ephemeral runner, "takes its job" for three
-  seconds and exits.
+  seconds and exits;
+- a persistent runner registered with the label `on-a-job` "takes a
+  job", `build (linux, x64)`, as soon as it listens, and runs it until
+  it is stopped. It says so as GitHub's runner does (`2026-11-10
+  07:09:02Z: Running job: build (linux, x64)`), which is what the panel
+  tells a job by. An ephemeral runner's three seconds are less than the
+  five between two of the panel's lists, so a test cannot count on
+  seeing that job; this one is there however long a test takes to look;
+- labelled `prints-its-log` as well, it does as a runner created by an
+  earlier panel does, told by GitHub's image to print its diagnostic
+  log: 300 lines of the worker's (`[WORKER 2026-11-10 07:09:03Z INFO
+  …`) follow the one naming the job, and one more each second, so the
+  panel sees a job being run and no name for it.
 
 The tests read those files inside the runners' containers, to check
 what each runner was really started with.

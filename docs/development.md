@@ -69,7 +69,9 @@ The backend talks to the local Docker when run without
 that runners do not try to register with GitHub, give it the stand-in
 runner image the end-to-end tests use. It is laid out like GitHub's,
 and pretends to register: any token works, except `expired`, which
-fails as GitHub would refuse it.
+fails as GitHub would refuse it. A runner given the label `on-a-job`
+pretends to run a job for as long as it is up (see
+[testing.md](testing.md#end-to-end)).
 
 ```sh
 docker build -t git-runner-swarm-e2e-runner e2e/fake-runner

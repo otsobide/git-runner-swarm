@@ -1,5 +1,11 @@
-use swarm_application::ports::{EnvironmentVariable, LaunchSpec, RestartPolicy, RunnerImage};
-use swarm_domain::{Forge, ImageReference, RegistrationToken, RunnerDefinition, RunnerLifecycle};
+use swarm_application::ports::{
+    EnvironmentVariable, LaunchSpec, RestartPolicy, RunnerActivity, RunnerImage,
+};
+use swarm_domain::{
+    Forge, ImageReference, LogLine, RegistrationToken, RunnerDefinition, RunnerLifecycle,
+};
+
+use crate::activity;
 
 /// GitHub's own runner image, `ghcr.io/actions/actions-runner`: the
 /// runner on Ubuntu, made for Actions Runner Controller.
@@ -62,6 +68,18 @@ unset RUNNER_TOKEN
 exec ./run.sh
 "#;
 
+/// The variable that has the runner print its diagnostic log to its
+/// output, besides writing it to its `_diag` directory. GitHub's image
+/// sets it, for the controller it was made for to collect the log; a
+/// runner of the panel's is told not to.
+///
+/// With it, a runner's output is its diagnostic log and little else:
+/// thousands of lines to a job, among which the few the runner writes for
+/// a person to read (that it listens, the job it takes, how the job
+/// ended) are lost, to who reads its logs and to the panel, which tells
+/// the job a runner is running by them.
+const PRINT_LOG_TO_STDOUT: &str = "ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT";
+
 impl GitHubOfficialImage {
     /// The key the panel knows this image by.
     pub const KEY: &'static str = "github-official";
@@ -113,6 +131,7 @@ impl RunnerImage for GitHubOfficialImage {
                 EnvironmentVariable::plain("RUNNER_LABELS", runner.labels().to_comma_separated()),
                 EnvironmentVariable::plain("RUNNER_EPHEMERAL", ephemeral.to_string()),
                 EnvironmentVariable::secret("RUNNER_TOKEN", token.expose()),
+                EnvironmentVariable::plain(PRINT_LOG_TO_STDOUT, "0"),
             ],
             restart: match runner.lifecycle() {
                 RunnerLifecycle::Persistent => RestartPolicy::UnlessStopped,
@@ -120,11 +139,17 @@ impl RunnerImage for GitHubOfficialImage {
             },
         }
     }
+
+    /// The image runs GitHub's own runner, which says when it takes a
+    /// job and when the job is done; the `activity` module reads it.
+    fn activity(&self, log: &[LogLine]) -> RunnerActivity {
+        activity::read(log)
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use swarm_domain::{RunnerId, RunnerLabels, RunnerName, RunnerScope};
+    use swarm_domain::{JobName, LogStream, RunnerId, RunnerLabels, RunnerName, RunnerScope};
 
     use super::*;
 
@@ -209,6 +234,16 @@ mod tests {
     }
 
     #[test]
+    fn keeps_the_runners_diagnostic_log_out_of_its_output() {
+        let spec = spec("", RunnerLifecycle::Persistent);
+
+        assert_eq!(
+            variable(&spec, "ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT").value(),
+            "0"
+        );
+    }
+
+    #[test]
     fn restarts_a_persistent_runner_unless_it_was_stopped() {
         let spec = spec("", RunnerLifecycle::Persistent);
 
@@ -221,5 +256,28 @@ mod tests {
 
         assert_eq!(variable(&spec, "RUNNER_EPHEMERAL").value(), "true");
         assert_eq!(spec.restart, RestartPolicy::Never);
+    }
+
+    #[test]
+    fn reads_the_job_its_runner_runs_in_what_the_runner_logged() {
+        let log = |lines: &[&str]| -> Vec<LogLine> {
+            lines
+                .iter()
+                .map(|line| LogLine::new(LogStream::Out, *line))
+                .collect()
+        };
+        let image = GitHubOfficialImage::default();
+
+        let waiting = image.activity(&log(&["2026-11-10 07:07:20Z: Listening for Jobs"]));
+        let working = image.activity(&log(&[
+            "2026-11-10 07:07:20Z: Listening for Jobs",
+            "2026-11-10 07:09:02Z: Running job: test (ubuntu-24.04, 22)",
+        ]));
+
+        assert_eq!(waiting, RunnerActivity::Idle);
+        assert_eq!(
+            working,
+            RunnerActivity::Running(Some(JobName::new("test (ubuntu-24.04, 22)").unwrap()))
+        );
     }
 }

@@ -23,6 +23,8 @@ export function aRunner(overrides: Partial<Runner> = {}): Runner {
     exit_code: null,
     registration_failed: false,
     created_at: Math.floor(Date.now() / 1000),
+    busy: false,
+    job: null,
     ...overrides,
   }
 }
@@ -102,7 +104,7 @@ export class FakeGateway implements RunnersGateway {
 
   async stopRunner(id: string): Promise<Runner> {
     this.record(`stop ${id}`)
-    return this.update(id, { status: 'exited', exit_code: 0 })
+    return this.update(id, { status: 'exited', exit_code: 0, busy: false, job: null })
   }
 
   async deleteRunner(id: string): Promise<void> {

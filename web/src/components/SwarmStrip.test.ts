@@ -25,12 +25,38 @@ describe('SwarmStrip', () => {
     ])
   })
 
+  it('says on each lamp which job its runner is running', () => {
+    const wrapper = mount(SwarmStrip, {
+      props: { runners: [aRunner({ name: 'builder', busy: true, job: 'build' }), aRunner({ name: 'tester' })] },
+    })
+
+    expect(wrapper.findAll('li').map((lamp) => lamp.attributes('title'))).toEqual([
+      'builder: Running job build',
+      'tester: Running',
+    ])
+  })
+
   it('counts the runners by how they are doing, in words', () => {
     const wrapper = mount(SwarmStrip, {
       props: { runners: [aRunner(), aRunner(), aRunner({ status: 'exited', exit_code: 1 })] },
     })
 
     expect(wrapper.find('.counts').text()).toBe('1 failed, 2 running')
+  })
+
+  it('says how many of the running runners are on a job, when any is', () => {
+    const wrapper = mount(SwarmStrip, {
+      props: {
+        runners: [
+          aRunner({ busy: true, job: 'build' }),
+          aRunner({ busy: true, job: 'test (ubuntu-24.04, 22)' }),
+          aRunner(),
+          aRunner({ status: 'exited', exit_code: 0 }),
+        ],
+      },
+    })
+
+    expect(wrapper.find('.counts').text()).toBe('3 running (2 on a job), 1 stopped')
   })
 
   it('says there are no runners when there are none', () => {

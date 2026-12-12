@@ -33,6 +33,8 @@ export interface Runner {
   status: string
   exit_code: number | null
   registration_failed: boolean
+  busy: boolean
+  job: string | null
 }
 
 export interface NewRunner {
@@ -42,6 +44,19 @@ export interface NewRunner {
   labels?: string[]
   lifecycle?: 'persistent' | 'ephemeral'
 }
+
+/**
+ * The label that has a persistent runner of the stand-in image run a
+ * job, `runningJob`, from when it starts listening until it is stopped.
+ */
+export const onAJob = 'on-a-job'
+export const runningJob = 'build (linux, x64)'
+/**
+ * The label that has such a runner print its diagnostic log too, as a
+ * runner created by an earlier panel does: so much is written after the
+ * line that names the job that the name is soon out of sight.
+ */
+export const printsItsLog = 'prints-its-log'
 
 /** Creates a runner through the API, for a test that is about something else. */
 export async function createRunner(request: APIRequestContext, runner: NewRunner): Promise<Runner> {

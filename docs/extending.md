@@ -9,16 +9,21 @@ without changing the use cases. How the pieces fit is in
 
 An image runners can be created from is an adapter of the
 `RunnerImage` port: it says which image it runs, which forge it serves,
-and how to start a container of that image so the runner in it
-registers. Nothing else in the backend knows anything about images.
+how to start a container of that image so the runner in it registers,
+and how to tell from what the runner logs which job it is running.
+Nothing else in the backend knows anything about images.
 
 1. **A crate** beside `swarm-github`, or a module in it for another
    GitHub image, depending only on `swarm-application` and
    `swarm-domain`. A sketch:
 
    ```rust
-   use swarm_application::ports::{EnvironmentVariable, LaunchSpec, RestartPolicy, RunnerImage};
-   use swarm_domain::{Forge, ImageReference, RegistrationToken, RunnerDefinition, RunnerLifecycle};
+   use swarm_application::ports::{
+       EnvironmentVariable, LaunchSpec, RestartPolicy, RunnerActivity, RunnerImage,
+   };
+   use swarm_domain::{
+       Forge, ImageReference, LogLine, RegistrationToken, RunnerDefinition, RunnerLifecycle,
+   };
 
    /// A runner image of our own, with the tools our jobs need.
    #[derive(Debug, Clone)]
@@ -60,6 +65,12 @@ registers. Nothing else in the backend knows anything about images.
                },
            }
        }
+
+       fn activity(&self, _log: &[LogLine]) -> RunnerActivity {
+           // This adapter does not read what its runner logs: its runners
+           // are never shown at a job, and are stopped without a question.
+           RunnerActivity::Untold
+       }
    }
    ```
 
@@ -72,6 +83,42 @@ registers. Nothing else in the backend knows anything about images.
    The `SCRIPT` in `swarm-github/src/official.rs` does all four for
    GitHub's image; an image laid out like GitHub's is best adapted in
    that crate, where it can reuse the script.
+
+   `activity` says what the runner is doing, given the latest lines its
+   container logged, oldest first. It is called for every running
+   runner each time runners are listed, with the log's last 200 lines
+   first, so it should do no more than look through them, from the
+   last. It answers:
+
+   - `RunnerActivity::Running(Some(job))` when the last thing the
+     lines tell is that the runner took this job. The name is a
+     `JobName`: one line, 1 to 255 characters, so cut what the runner
+     wrote to fit.
+   - `RunnerActivity::Running(None)` when the lines show the runner at
+     work on a job, and none of them names it. Say so rather than
+     `FurtherBack`: that a job is running is what is asked before the
+     runner is stopped, and the panel does not read on for a name.
+   - `RunnerActivity::Idle` when the last thing they tell is that the
+     runner runs none: it finished its job, waits for one, or was
+     stopped or started since.
+   - `RunnerActivity::FurtherBack` when they do not tell. The panel
+     then reads further back, 1000 lines and then 5000, and asks again;
+     so answer it only when more of the log could tell.
+   - `RunnerActivity::Untold` when the adapter cannot tell at all: its
+     runner does not log what it does, or not in a way the adapter
+     knows. That is a fair answer, and the sketch's. The runners are
+     then shown as *Running*, never as running a job, and **Stop** stops
+     them without asking; nothing else depends on it.
+
+   Count a line only when it is written just as the runner writes it,
+   and pass over every other, whichever output it went to: what a
+   runner writes is not a promise, and a job not told is better than a
+   job told wrong. Look at what a real runner of the image logs before
+   trusting what it is said to: GitHub's image has its runners print
+   their diagnostic log, thousands of lines to a job, which its adapter
+   turns off (`ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT`) and reads around.
+   An image that runs GitHub's own runner is, again, best adapted in
+   `swarm-github`, where `activity::read` already reads it.
 
 2. **The workspace**: the crate is a member already (`crates/*`); add it
    to `[workspace.dependencies]` in `backend/Cargo.toml`, and as a
@@ -97,7 +144,12 @@ registers. Nothing else in the backend knows anything about images.
    the token as a secret, the restart policy per lifecycle), and, if it
    runs a script, a test running the script with stand-ins for the
    runner's own programs, as `swarm-github/tests/registration_script.rs`
-   does.
+   does. If it reads its runner's log, unit tests of `activity` over
+   logs as the runner writes them, as `swarm-github/src/activity.rs`
+   has: a runner that never took a job, one running a job, one done
+   with it, one running the next, one stopped or started again in the
+   middle of one, one at a job named out of sight, names with spaces
+   and punctuation, an empty log, and lines that tell nothing.
 
 The web panel needs no change: with more than one image, the form offers
 a choice between them, by their descriptions.
@@ -116,7 +168,9 @@ A forge is a variant of `Forge`, plus at least one image that serves it.
    `register --no-interactive --instance <URL> --token <token> --name
    <name> --labels <labels>` and then runs as a daemon; its
    registration is kept in a `.runner` file, so the same first-start
-   rule applies.
+   rule applies. What it logs when it takes a task and when the task is
+   done is its own, for its adapter's `activity` to read; until it
+   does, `RunnerActivity::Untold` is the answer.
 
 3. **Scopes**: `RunnerScope` holds an owner, or an owner and a
    repository, at a forge's address. That fits runners of a repository,
@@ -153,7 +207,10 @@ An engine's adapter must:
   exited**, with that exit code and not to be restarted: it is how a
   runner that could not register is taken out of its restarts;
 - **say whether the engine answers** (`ping`), which is what the
-  panel's health is.
+  panel's health is;
+- **read the end of a runner's log cheaply** (`logs`): besides showing
+  a runner's logs, the panel reads the last 200 lines of every running
+  runner's each time it lists them, at once, to tell the jobs they run.
 
 Then add a value of `GRS_RUNTIME` for it in `swarm-server/src/config.rs`,
 and a branch in `runtime()` in `main.rs`. Its tests should mirror

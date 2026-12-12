@@ -94,6 +94,7 @@ panel, which uses it to mark the input at fault.
 | `LogTail`           | how many of a runner's latest log lines to read | 1 to 5000 lines, 200 unless asked                                                         |
 | `LogLine`           | one line a runner logged                        | its text, and the output it went to: `stdout` or `stderr`                                 |
 | `RunnerStatus`      | what its container is doing                     | `created`, `running`, `restarting`, `paused`, `exited` or `dead`                          |
+| `JobName`           | the job a runner is running                     | 1–255 characters on one line, whatever its workflow names it; never blank                 |
 
 Built from these:
 
@@ -105,7 +106,10 @@ Built from these:
   status, exit code, creation time. A runner whose container exited
   with 78 **could not register**: the one code every runner image's
   command keeps for that, so the panel can tell such a runner from one
-  that failed at its work.
+  that failed at its work. And whether it is **busy**, running a job,
+  with the job's name when that could be told too: only a running
+  runner is, and it is not the runtime that says so (see
+  [what a runner is doing](#what-a-runner-is-doing)).
 - `RunnerFilter`: which runners a list asks for (forge, owner,
   repository, scope kind, status, label, free text), and whether one
   runner matches.
@@ -138,6 +142,7 @@ pub trait RunnerImage: Send + Sync {
     fn forge(&self) -> Forge;
     fn image(&self) -> &ImageReference;
     fn launch_spec(&self, runner: &RunnerDefinition, token: &RegistrationToken) -> LaunchSpec;
+    fn activity(&self, log: &[LogLine]) -> RunnerActivity;
 }
 ```
 
@@ -148,7 +153,12 @@ a restart policy. The runtime knows nothing of any image, and the
 images know nothing of Docker.
 
 `RunnerImages` holds the images runners can be created from, by key,
-and picks a forge's default when a request names none.
+and picks a forge's default when a request names none. It also finds
+the image that knows a runner already there (`for_runner`), whose
+container records its forge and the image it runs, not an adapter's
+key: the adapter of that forge running that image, or the forge's
+default when none does, as for a runner created before the panel was
+told another tag.
 
 Two rules live in the use cases, as no adapter could hold them:
 
@@ -172,6 +182,59 @@ could not pull, a container it could not create or start).
 
 `testing.rs` holds a fake runtime and a fake image for the use cases'
 own unit tests.
+
+#### What a runner is doing
+
+Which job a runner is running, GitHub knows, and the panel is given
+nothing to ask it with. The runner knows too, and says so in what it
+logs, which the runtime keeps. So neither port knows it alone, and the
+use cases put it together: `list`, `get`, `start` and `stop` read the
+end of a running runner's log from the runtime (`logs`), and ask the
+runner's image what it says (`activity`), since how a runner words it is
+its own program's business. The image answers with a `RunnerActivity`:
+
+| Answer          | What it means                                                                          |
+| --------------- | -------------------------------------------------------------------------------------- |
+| `Running(job)`  | The last thing the lines tell is that the runner is at a job: this one, or, with no name, one it named before them. |
+| `Idle`          | The last thing they tell is that it runs none: it waits, or is stopping or starting.   |
+| `FurtherBack`   | They do not tell: whatever would, the runner wrote before them.                        |
+| `Untold`        | A runner of this image never says, so no more of its log would tell.                   |
+
+This is what a list costs now: one more question to the runtime for
+each running runner the filter matches, every time, and the panel lists
+every five seconds. So it is kept small:
+
+- **Only running runners are asked about.** No other runs a job, which
+  the domain holds too: a `Runner` that is not running is never busy.
+- **The logs are read at once**, not one after the other
+  (`futures_util::future::join_all`), as the runtime inspects its
+  containers.
+- **As little of each log is read as tells**: its last 200 lines first
+  (`LogTail::DEFAULT_LINES`, what showing a log reads). A runner writes
+  a few lines a job, so the last that tells is among them; one that
+  prints its diagnostic log (below) writes several lines every ten
+  seconds while at a job, and some ninety as a job ends before it goes
+  quiet, so what tells is among them too.
+- **That is likely, not promised**, and a runner said to be idle while
+  it deploys is one stopped without a question. So when the image
+  answers `FurtherBack` and the log holds more than was read, five
+  times as much is read, and again: 200 lines, 1000, then 5000, the
+  most a log is ever read at once (`LogTail::MAX_LINES`). A runner
+  whose last 5000 lines do not tell is listed as running no job. An
+  image that answers `Untold` has its runners' logs read once, and no
+  further.
+- **A job's name is not gone looking for.** A runner seen at a job it
+  named before the lines read (below) wrote thousands of lines since:
+  reading back for the name would find it for the job's first seconds
+  alone, at the price of 5000 lines of every such runner on every list.
+  That it is at a job is what is asked before it is stopped, and that is
+  told.
+- **A log that cannot be read is a runner listed as running no job**,
+  never a list that fails: the runner may have been deleted since it
+  was listed.
+
+`busy: false` in the API is therefore "no job, or none that could be
+told", and nothing tells the two apart.
 
 ### `swarm-docker`: runners as Docker containers
 
@@ -275,10 +338,64 @@ that name over.
 | `RUNNER_LABELS`    | its extra labels, comma-separated                        |
 | `RUNNER_EPHEMERAL` | `true` or `false`                                        |
 | `RUNNER_TOKEN`     | the registration token (a secret variable)               |
+| `ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT` | `0`: the runner keeps its diagnostic log to its files (below) |
 
 Restart policy: `unless-stopped` for a persistent runner, so it comes
 back after a crash or a reboot; none for an ephemeral one, which is done
 once it exits.
+
+The adapter also reads what the runner says it is doing (`activity.rs`),
+the one place in the backend that knows the runner's words. GitHub's
+runner writes, each after the time:
+
+```
+2026-11-10 07:07:20Z: Listening for Jobs
+2026-11-10 07:09:02Z: Running job: build
+2026-11-10 07:11:47Z: Job build completed with result: Succeeded
+```
+
+The last line that tells decides: after `Running job: build`, the
+runner is running `build`, whatever the name holds (spaces, colons, a
+matrix's parentheses; one longer than a `JobName` is cut short); after
+either of the others, it runs none. Three more lines end a job, as a
+runner killed while it cancels one never says the job is done:
+`Exiting...`, which the runner writes when told to stop, and `Exiting
+runner...` and `Restarting runner...`, which the image's `run.sh`
+writes when the runner is ending, or has. Without them, a runner
+stopped at a job and started again would be said to run it until it
+listens again. One killed outright says none of them, and, started
+again, is said to run its job for the few seconds until it listens.
+
+That is all a runner writes, and little: 61 lines in six hours and 29
+jobs, in one real runner's log. But GitHub's image tells its runners to
+print their **diagnostic log** to their output as well
+(`ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT=1`, for the controller the image
+was made for), and that log is 298,000 lines over the same six hours,
+4000 to 15,000 to a job, written by the listener (`[RUNNER <time>
+<level> <what>] …`) and by the worker, the program that runs one job
+(`[WORKER <time> …`). The line naming a job is hundreds of lines behind
+within a second of it, and out of any reach long before the job ends.
+So:
+
+- **Runners are started told not to print it**
+  (`ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT=0`). The log is still written to
+  the runner's `_diag` directory, in its container; its output is the
+  runner's own lines, which is what the panel's logs are meant to show,
+  and what names its job for as long as it runs it.
+- **A worker's line is read too**, for the runners created before, whose
+  environment was fixed when they were: it tells that a job is being
+  run, as the worker is there for nothing else. The line that named the
+  job is looked for before it in the lines read; found, it names the
+  job; otherwise the runner is running a job without a name, which is
+  how the panel shows it. The listener's lines tell nothing either way,
+  and are passed over.
+
+The words are runner 2.338's, read in the image's own files and in what
+real runners logged, and no contract of the runner's. A line counts
+only when written just so (the runner's own with or without the time
+before it); every other line is passed over, whichever output it was
+written to. Should the runner change its words, its runners are listed
+as running no job, not as running a wrong one.
 
 ### `swarm-memory`: runners kept in memory
 
@@ -366,7 +483,8 @@ exits 0 if that answers `200`, 1 with the reason if not.
    The API answers `201` with the runner as Docker now reports it.
 
 From then on the panel only reads containers. Every list of runners
-asks Docker afresh.
+asks Docker afresh, and reads the end of each running runner's log for
+the job it is running.
 
 ## The web panel
 
@@ -376,7 +494,8 @@ the same way as the backend:
 ```
 web/src/
   core/runner.ts            the API's types, and what the panel makes of a runner:
-                            its health, its status in words, grouping by owner, filters as a query
+                            its health, its status in words, whether it is running a job,
+                            grouping by owner, filters as a query
   core/gateway.ts           the port: RunnersGateway, and GatewayError (message, status, field)
   adapters/httpGateway.ts   the port over the HTTP API
   state/useRunners.ts       the panel's state: runners, filters, images, busy runners, notices
@@ -396,10 +515,17 @@ web/src/
   mark their runner busy until they finish; a failure becomes a notice.
 - **Components.** `SwarmStrip` (every runner's lamp and the counts),
   `FilterBar`, `OwnerRack` (one owner's runners), `RunnerRow` (one
-  runner, with its actions and an inline delete confirmation),
+  runner, with its actions and, in the row itself, the question asked
+  before it is deleted, or stopped in the middle of a job),
   `StatusLamp`, `CreateRunnerPanel` (the form, as a dialog that
   marks the field the API blames), and `RunnerLogs` (a runner's latest
   log lines, kept current by `state/useRunnerLogs.ts` while open).
+- **Busy runners.** Whether a runner is running a job is decided in
+  one function, `isBusy` (`core/runner.ts`), and everything that needs
+  to know asks it: the status in words (*Running job build*), the
+  question before a runner is stopped or deleted, the summary's count.
+  It is not the state's `busy`, which holds the runners something is
+  being done to.
 - **Design.** Colour means status and nothing else: the lamps are the
   only saturated things on the page, so a runner in trouble is the first
   thing seen. Everything else is steel and ink, in tokens
@@ -452,6 +578,15 @@ way (see [security.md](security.md)).
   registration when the runner is deleted, nor fetch tokens itself:
   GitHub drops offline runners on its own (a day for an ephemeral one,
   two weeks for another), or they are removed by hand.
+- **A runner's job is read in its log.** It needs no credential and
+  nothing of GitHub, and shows a job within seconds of the runner taking
+  it. The costs: a question to Docker for each running runner on every
+  list; words that are the runner's to change, in which case runners
+  are listed as running no job until the adapter learns the new ones; a
+  job that cannot be told when it cannot be read, which the panel shows
+  as it shows a runner at rest; and runners that no longer print their
+  diagnostic log where `docker logs` shows it, but keep it in their
+  container.
 - **A script for the official image.** GitHub's image is the one GitHub
   maintains and updates; giving it a command keeps it unmodified, rather
   than shipping and maintaining an image of the panel's own.

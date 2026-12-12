@@ -138,6 +138,16 @@ impl From<&dyn RunnerImage> for ImageResponse {
     }
 }
 
+/// A forge runners can be made for, and whether the panel has an account
+/// on it, as the API answers it.
+#[derive(Debug, Serialize)]
+pub(crate) struct ForgeResponse {
+    pub(crate) forge: &'static str,
+    /// Whether the panel has an account on it: whether it can ask it for
+    /// registration tokens, so a runner needs none given.
+    pub(crate) account: bool,
+}
+
 /// What a runner is to be created as, as the API takes it. Its token is
 /// never logged: the type has no `Debug`.
 #[derive(Deserialize)]

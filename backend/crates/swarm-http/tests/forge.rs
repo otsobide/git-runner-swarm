@@ -160,6 +160,19 @@ fn runner(name: &str) -> Value {
 }
 
 #[tokio::test]
+async fn says_whether_the_panel_has_an_account_on_each_forge() {
+    let without = get(&router(None), "/api/forges").await;
+    let with = get(&router(Some(Account::new())), "/api/forges").await;
+
+    assert_eq!(without.status, StatusCode::OK);
+    assert_eq!(
+        without.body,
+        json!([{ "forge": "github", "account": false }])
+    );
+    assert_eq!(with.body, json!([{ "forge": "github", "account": true }]));
+}
+
+#[tokio::test]
 async fn creates_a_runner_given_no_token_with_one_asked_of_github() {
     let account = Account::new();
     let router = router(Some(account.clone()));

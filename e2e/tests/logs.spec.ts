@@ -36,10 +36,12 @@ test('shows why a runner failed, in what it wrote to its error output', async ({
     lifecycle: 'ephemeral',
   })
   await page.goto('/')
-  await expect(row(page, owner.mine, 'refused')).toContainText('Failed, exited with 1')
+  await expect(row(page, owner.mine, 'refused')).toContainText('Could not register')
 
   await row(page, owner.mine, 'refused').getByRole('button', { name: 'Logs' }).click()
 
   const log = page.getByRole('dialog', { name: 'Logs of refused' }).getByLabel('Log of refused')
-  await expect(log.locator('.line--stderr')).toContainText('Http response code: NotFound')
+  const errors = log.locator('.line--stderr')
+  await expect(errors.first()).toContainText('Http response code: NotFound')
+  await expect(errors.nth(1)).toContainText('The runner could not register')
 })

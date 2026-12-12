@@ -30,3 +30,11 @@ services:
       # GRS_GITHUB_IMAGE: ghcr.io/actions/actions-runner:2.338.2
       # Seconds a runner is given to stop cleanly before it is killed:
       # GRS_STOP_TIMEOUT: "30"
+      # A personal access token of GitHub's, which the panel does not
+      # need. With one it asks GitHub for each runner's token, removes
+      # deleted runners from GitHub, shows what GitHub says of each, and
+      # can replace a runner after each job. It is a secret that lasts:
+      # see docs/security.md for what it must be allowed and what it
+      # costs, and keep it in a file of its own (env_file) rather than
+      # here:
+      # GRS_GITHUB_TOKEN: github_pat_...

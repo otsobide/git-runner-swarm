@@ -1,7 +1,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use swarm_domain::Forge;
+use swarm_domain::{Forge, Runner};
 
 use crate::ports::RunnerImage;
 
@@ -45,6 +45,25 @@ impl RunnerImages {
     pub fn iter(&self) -> impl Iterator<Item = &dyn RunnerImage> {
         self.0.iter().map(AsRef::as_ref)
     }
+
+    /// The image that knows `runner`: the adapter to ask what the runner
+    /// in it is doing.
+    ///
+    /// A runner's container records the forge the runner registers with
+    /// and the image it runs, not the key of the adapter it was created
+    /// from. So this is the adapter of the runner's forge whose image is
+    /// the one the runner runs. When none is, as for a runner created
+    /// before the panel was told another image, or another tag of it, it
+    /// is the forge's default: a forge's runners most likely talk alike
+    /// whichever image holds them, and an adapter that makes nothing of
+    /// what one says answers so. `None` when the panel has no image for
+    /// the runner's forge at all.
+    pub fn for_runner(&self, runner: &Runner) -> Option<&dyn RunnerImage> {
+        let forge = runner.definition().forge();
+        self.iter()
+            .find(|image| image.forge() == forge && image.image() == runner.image())
+            .or_else(|| self.default_for(forge))
+    }
 }
 
 impl fmt::Debug for RunnerImages {
@@ -57,6 +76,13 @@ impl fmt::Debug for RunnerImages {
 
 #[cfg(test)]
 mod tests {
+    use std::time::SystemTime;
+
+    use swarm_domain::{
+        ImageReference, RunnerDefinition, RunnerId, RunnerLabels, RunnerLifecycle, RunnerName,
+        RunnerScope, RunnerStatus,
+    };
+
     use super::*;
     use crate::testing::FakeImage;
 
@@ -91,6 +117,58 @@ mod tests {
     #[test]
     fn has_no_default_for_a_forge_it_has_no_image_for() {
         assert!(RunnerImages::default().default_for(Forge::GitHub).is_none());
+    }
+
+    /// A GitHub runner, running `image`.
+    fn running(image: &str) -> Runner {
+        Runner::new(
+            RunnerDefinition::new(
+                RunnerId::generate(),
+                Forge::GitHub,
+                RunnerScope::parse_url("https://github.com/otsobide/mindweaver").unwrap(),
+                RunnerName::new("builder").unwrap(),
+                RunnerLabels::default(),
+                RunnerLifecycle::Persistent,
+            ),
+            ImageReference::new(image).unwrap(),
+            RunnerStatus::Running,
+            SystemTime::UNIX_EPOCH,
+        )
+    }
+
+    #[test]
+    fn finds_a_runners_image_by_the_image_the_runner_runs() {
+        let images = images();
+
+        assert_eq!(
+            images
+                .for_runner(&running("github-custom:latest"))
+                .map(RunnerImage::key),
+            Some("github-custom")
+        );
+    }
+
+    #[test]
+    fn takes_a_runner_of_an_image_it_no_longer_has_for_its_forges_default() {
+        let images = images();
+
+        assert_eq!(
+            images
+                .for_runner(&running("github-official:2.338.2"))
+                .map(RunnerImage::key),
+            Some("github-official")
+        );
+    }
+
+    #[test]
+    fn has_no_image_for_a_runner_of_a_forge_it_has_no_image_for() {
+        let images = RunnerImages::default();
+
+        assert!(
+            images
+                .for_runner(&running("github-official:latest"))
+                .is_none()
+        );
     }
 
     #[test]

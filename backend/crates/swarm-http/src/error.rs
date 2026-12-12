@@ -59,6 +59,7 @@ impl ApiError {
                 ) => StatusCode::BAD_GATEWAY,
                 RunnerError::TokenNeeded { .. }
                 | RunnerError::ReplacementNeedsAccount { .. }
+                | RunnerError::ReplacementNeedsOneJob
                 | RunnerError::Forge(ForgeError::ScopeNotFound { .. }) => {
                     StatusCode::UNPROCESSABLE_ENTITY
                 }
@@ -77,7 +78,9 @@ impl ApiError {
             ApiError::Runner(RunnerError::NoImageForForge(_)) => Some("forge"),
             ApiError::Runner(RunnerError::TokenNeeded { .. }) => Some("registration token"),
             ApiError::Runner(RunnerError::Forge(ForgeError::ScopeNotFound { .. })) => Some("URL"),
-            ApiError::Runner(RunnerError::ReplacementNeedsAccount { .. }) => Some("replacement"),
+            ApiError::Runner(
+                RunnerError::ReplacementNeedsAccount { .. } | RunnerError::ReplacementNeedsOneJob,
+            ) => Some("replacement"),
             _ => None,
         }
     }
@@ -196,6 +199,25 @@ mod tests {
 
         assert_eq!(status(needed()), StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(ApiError::from(needed()).field(), Some("registration token"));
+    }
+
+    #[test]
+    fn answers_a_runner_that_cannot_be_replaced_as_unprocessable_naming_the_replacement() {
+        let no_account = || RunnerError::ReplacementNeedsAccount {
+            forge: Forge::GitHub,
+            address: swarm_domain::ForgeAddress::parse("https://github.com").unwrap(),
+        };
+
+        assert_eq!(status(no_account()), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            status(RunnerError::ReplacementNeedsOneJob),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(ApiError::from(no_account()).field(), Some("replacement"));
+        assert_eq!(
+            ApiError::from(RunnerError::ReplacementNeedsOneJob).field(),
+            Some("replacement")
+        );
     }
 
     #[test]

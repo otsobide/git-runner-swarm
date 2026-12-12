@@ -10,8 +10,8 @@ use swarm_application::CreateRunner;
 use swarm_application::ports::RunnerImage;
 use swarm_domain::{
     CpuLimit, EngineAccess, GpuAccess, InvalidValue, LogLine, LogTail, MemoryLimit, OwnerName,
-    RegistrationToken, RepositoryName, Runner, RunnerFilter, RunnerLabel, RunnerLabels,
-    RunnerLifecycle, RunnerLimits, RunnerName, RunnerScope,
+    RegistrationToken, Replacement, RepositoryName, Runner, RunnerFilter, RunnerLabel,
+    RunnerLabels, RunnerLifecycle, RunnerLimits, RunnerName, RunnerScope,
 };
 
 /// A runner, as the API answers it.
@@ -200,6 +200,7 @@ impl CreateRunnerRequest {
             },
             token: Some(RegistrationToken::new(self.token)?),
             image: present(self.image),
+            replacement: Replacement::Never,
         })
     }
 }

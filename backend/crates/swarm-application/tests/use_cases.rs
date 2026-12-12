@@ -8,8 +8,8 @@ use std::sync::Arc;
 use swarm_application::ports::RunnerImage;
 use swarm_application::{CreateRunner, RunnerError, RunnerImages, RunnerService};
 use swarm_domain::{
-    EngineAccess, Forge, GpuAccess, ImageReference, OwnerName, RegistrationToken, Runner,
-    RunnerFilter, RunnerLabel, RunnerLabels, RunnerLifecycle, RunnerLimits, RunnerName,
+    EngineAccess, Forge, GpuAccess, ImageReference, OwnerName, RegistrationToken, Replacement,
+    Runner, RunnerFilter, RunnerLabel, RunnerLabels, RunnerLifecycle, RunnerLimits, RunnerName,
     RunnerScope, RunnerStatus, ScopeKind,
 };
 use swarm_github::GitHubOfficialImage;
@@ -34,6 +34,7 @@ fn command(url: &str, name: &str, labels: &str) -> CreateRunner {
         gpu_access: GpuAccess::None,
         token: Some(RegistrationToken::new("AESOHC2SEXAMPLE").unwrap()),
         image: None,
+        replacement: Replacement::Never,
     }
 }
 

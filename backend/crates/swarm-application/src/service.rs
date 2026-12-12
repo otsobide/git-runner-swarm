@@ -8,8 +8,8 @@ use std::time::Instant;
 
 use futures_util::lock::Mutex;
 use swarm_domain::{
-    EngineAccess, Forge, ForgeAddress, GpuAccess, LogLine, LogTail, RegistrationToken, Runner,
-    RunnerDefinition, RunnerFilter, RunnerId, RunnerLabels, RunnerLifecycle, RunnerLimits,
+    EngineAccess, Forge, ForgeAddress, GpuAccess, LogLine, LogTail, RegistrationToken, Replacement,
+    Runner, RunnerDefinition, RunnerFilter, RunnerId, RunnerLabels, RunnerLifecycle, RunnerLimits,
     RunnerName, RunnerScope, RunnerStatus,
 };
 use thiserror::Error;
@@ -57,6 +57,10 @@ pub struct CreateRunner {
     /// The key of the image to create it from; its forge's default if
     /// `None`.
     pub image: Option<String>,
+    /// Whether it is replaced once it has finished its job, which only a
+    /// runner taking one job can be, and only with an account on its
+    /// forge.
+    pub replacement: Replacement,
 }
 
 /// Where the token a runner registers with comes from.
@@ -107,6 +111,11 @@ pub enum RunnerError {
         "a runner is replaced with a token asked of its forge, and the panel has no account on {forge} at {address} to ask for one"
     )]
     ReplacementNeedsAccount { forge: Forge, address: ForgeAddress },
+
+    #[error(
+        "only a runner that takes one job can be replaced after each: one that takes job after job is never done"
+    )]
+    ReplacementNeedsOneJob,
 }
 
 impl From<RuntimeError> for RunnerError {
@@ -186,14 +195,25 @@ impl RunnerService {
     /// when there is no image for the forge, when another runner already
     /// goes by the name in the scope (registering would replace it on the
     /// forge), when no token is given and the panel has no account on the
-    /// runner's forge or the forge issues none, or when the runtime fails
-    /// to pull the image or launch the runner.
+    /// runner's forge or the forge issues none, when the runner is to be
+    /// replaced after each job but takes job after job, or the panel has
+    /// no account on its forge, or when the runtime fails to pull the
+    /// image or launch the runner.
     pub async fn create(&self, command: CreateRunner) -> Result<Runner, RunnerError> {
         let image = self.image_for(command.forge, command.image.as_deref())?;
-        let token = match (
-            command.token,
-            self.account_for(command.forge, &command.scope),
-        ) {
+        let account = self.account_for(command.forge, &command.scope);
+        if command.replacement.is_after_each_job() {
+            if !command.lifecycle.is_ephemeral() {
+                return Err(RunnerError::ReplacementNeedsOneJob);
+            }
+            if account.is_none() {
+                return Err(RunnerError::ReplacementNeedsAccount {
+                    forge: command.forge,
+                    address: command.scope.forge().clone(),
+                });
+            }
+        }
+        let token = match (command.token, account) {
             (Some(token), _) => TokenFrom::Person(token),
             (None, Some(account)) => TokenFrom::Forge(account),
             (None, None) => {
@@ -213,7 +233,8 @@ impl RunnerService {
         )
         .with_limits(command.limits)
         .with_engine_access(command.engine_access)
-        .with_gpu_access(command.gpu_access);
+        .with_gpu_access(command.gpu_access)
+        .with_replacement(command.replacement);
 
         let _creating = self.creating.lock().await;
         let runners = self.runtime.list().await?;
@@ -489,6 +510,7 @@ mod tests {
             gpu_access: GpuAccess::None,
             token: Some(RegistrationToken::new("AESOHC2S").unwrap()),
             image: None,
+            replacement: Replacement::Never,
         }
     }
 
@@ -772,6 +794,93 @@ mod tests {
             .unwrap_err();
 
         assert!(matches!(error, RunnerError::NameTaken { .. }));
+        assert!(account.tokens_asked_for().is_empty());
+    }
+
+    #[tokio::test]
+    async fn creates_a_runner_to_be_replaced_after_each_job_when_asked() {
+        let runtime = Arc::new(FakeRuntime::default());
+        let (service, _) = service_with_account(&runtime);
+        let one_job = || CreateRunner {
+            lifecycle: RunnerLifecycle::Ephemeral,
+            ..command("https://github.com/otsobide/mindweaver", "pool-1")
+        };
+
+        let replaced = service
+            .create(CreateRunner {
+                replacement: Replacement::AfterEachJob,
+                ..one_job()
+            })
+            .await
+            .unwrap();
+        let left = service
+            .create(CreateRunner {
+                name: RunnerName::new("one-shot").unwrap(),
+                ..one_job()
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(
+            replaced.definition().replacement(),
+            Replacement::AfterEachJob
+        );
+        assert_eq!(
+            runtime
+                .runner(replaced.id())
+                .unwrap()
+                .definition()
+                .replacement(),
+            Replacement::AfterEachJob
+        );
+        assert_eq!(left.definition().replacement(), Replacement::Never);
+    }
+
+    #[tokio::test]
+    async fn refuses_to_replace_a_runner_that_takes_job_after_job() {
+        let runtime = Arc::new(FakeRuntime::default());
+        let (service, _) = service_with_account(&runtime);
+
+        let error = service
+            .create(CreateRunner {
+                replacement: Replacement::AfterEachJob,
+                ..command("https://github.com/otsobide/mindweaver", "builder")
+            })
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, RunnerError::ReplacementNeedsOneJob));
+        assert!(runtime.launched().is_empty());
+    }
+
+    #[tokio::test]
+    async fn refuses_to_replace_a_runner_without_an_account_on_its_forge() {
+        let runtime = Arc::new(FakeRuntime::default());
+        let (with_account, account) = service_with_account(&runtime);
+        let asked = |url: &str| CreateRunner {
+            lifecycle: RunnerLifecycle::Ephemeral,
+            replacement: Replacement::AfterEachJob,
+            ..command(url, "pool-1")
+        };
+
+        let none = service(&runtime)
+            .create(asked("https://github.com/otsobide/mindweaver"))
+            .await
+            .unwrap_err();
+        let elsewhere = with_account
+            .create(asked("https://ghe.example.com/otsobide/mindweaver"))
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            none.to_string(),
+            "a runner is replaced with a token asked of its forge, and the panel has no account on github at https://github.com to ask for one"
+        );
+        assert!(matches!(
+            elsewhere,
+            RunnerError::ReplacementNeedsAccount { .. }
+        ));
+        assert!(runtime.launched().is_empty());
         assert!(account.tokens_asked_for().is_empty());
     }
 

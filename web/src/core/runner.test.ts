@@ -7,7 +7,9 @@ import {
   createdAgo,
   groupByOwner,
   healthOf,
+  isBusy,
   isFiltering,
+  jobText,
   labelsOf,
   limitsText,
   memoryText,
@@ -39,6 +41,8 @@ function runner(overrides: Partial<Runner> = {}): Runner {
     exit_code: null,
     registration_failed: false,
     created_at: 1_700_000_000,
+    busy: false,
+    job: null,
     ...overrides,
   }
 }
@@ -83,6 +87,38 @@ describe('statusText', () => {
     expect(statusText(runner({ status: 'exited', exit_code: 0, lifecycle: 'ephemeral' }))).toBe(
       'Done with its job',
     )
+  })
+
+  it('says which job a running runner is running, and nothing more of one that runs none', () => {
+    expect(statusText(runner({ busy: true, job: 'build' }))).toBe('Running job build')
+    expect(statusText(runner({ busy: true, job: 'test (ubuntu-24.04, 22)' }))).toBe(
+      'Running job test (ubuntu-24.04, 22)',
+    )
+    expect(statusText(runner())).toBe('Running')
+  })
+
+  it('says a runner is running a job when it is, though the job has no name', () => {
+    expect(statusText(runner({ busy: true }))).toBe('Running a job')
+  })
+
+  it('keeps a runner that is running a job as healthy as one that is not', () => {
+    expect(healthOf(runner({ busy: true, job: 'build' }))).toBe('up')
+  })
+})
+
+describe('isBusy', () => {
+  it('takes a runner for busy while it is running a job, named or not', () => {
+    expect(isBusy(runner({ busy: true, job: 'build' }))).toBe(true)
+    expect(isBusy(runner({ busy: true }))).toBe(true)
+    expect(isBusy(runner())).toBe(false)
+    expect(isBusy(runner({ status: 'exited', exit_code: 0 }))).toBe(false)
+  })
+})
+
+describe('jobText', () => {
+  it('names the job a runner is running, or says a job when it has no name for it', () => {
+    expect(jobText(runner({ busy: true, job: 'deploy: production' }))).toBe('job deploy: production')
+    expect(jobText(runner({ busy: true }))).toBe('a job')
   })
 })
 

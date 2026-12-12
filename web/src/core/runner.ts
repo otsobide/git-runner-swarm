@@ -39,6 +39,16 @@ export interface Runner {
   registration_failed: boolean
   /** Seconds since the Unix epoch. */
   created_at: number
+  /**
+   * Whether it is running a job, as far as its log tells: `false` when
+   * it runs none, and when that cannot be told.
+   */
+  busy: boolean
+  /**
+   * The name of the job it is running, as it says in its log; `null`
+   * when it runs none, and when it runs one whose name cannot be told.
+   */
+  job: string | null
 }
 
 /** One line a runner logged, without its line break, as the API answers it. */
@@ -116,7 +126,7 @@ export function statusText(runner: Runner): string {
   const code = runner.exit_code
   switch (runner.status) {
     case 'running':
-      return 'Running'
+      return isBusy(runner) ? `Running ${jobText(runner)}` : 'Running'
     case 'restarting':
       if (runner.registration_failed) return 'Could not register'
       return code !== null && code !== 0 ? `Restarting after exiting with ${code}` : 'Restarting'
@@ -141,6 +151,19 @@ export function canStart(runner: Runner): boolean {
 /** Whether a runner can be stopped: it runs, or is being restarted. */
 export function canStop(runner: Runner): boolean {
   return runner.status === 'running' || runner.status === 'restarting' || runner.status === 'paused'
+}
+
+/**
+ * Whether a runner is running a job now. The one place the panel decides
+ * it: whatever needs to know asks here.
+ */
+export function isBusy(runner: Runner): boolean {
+  return runner.busy
+}
+
+/** The job a busy runner is running, in words: `job build`, or `a job` when its name is not known. */
+export function jobText(runner: Runner): string {
+  return runner.job === null ? 'a job' : `job ${runner.job}`
 }
 
 /** The runners of one owner on one forge. */

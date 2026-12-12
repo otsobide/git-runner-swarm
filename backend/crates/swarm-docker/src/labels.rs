@@ -8,8 +8,8 @@
 use std::collections::HashMap;
 
 use swarm_domain::{
-    CpuLimit, EngineAccess, GpuAccess, InvalidValue, MemoryLimit, RunnerDefinition, RunnerId,
-    RunnerLabels, RunnerLifecycle, RunnerLimits, RunnerName, RunnerScope,
+    CpuLimit, EngineAccess, GpuAccess, InvalidValue, MemoryLimit, Replacement, RunnerDefinition,
+    RunnerId, RunnerLabels, RunnerLifecycle, RunnerLimits, RunnerName, RunnerScope,
 };
 use thiserror::Error;
 
@@ -34,6 +34,9 @@ const ENGINE: &str = "git-runner-swarm.engine";
 /// Since 0.3: `host` when the runner's jobs are given the host's GPUs;
 /// none when missing.
 const GPU: &str = "git-runner-swarm.gpu";
+/// Since 0.4: `after-each-job` when the runner is replaced once it has
+/// finished its job; never replaced when missing.
+const REPLACE: &str = "git-runner-swarm.replace";
 
 /// Why a container's labels could not be read back into a runner's
 /// definition.
@@ -76,6 +79,9 @@ pub(crate) fn encode(runner: &RunnerDefinition) -> HashMap<String, String> {
     if runner.gpu_access().is_host() {
         labels.insert(GPU.to_owned(), runner.gpu_access().to_string());
     }
+    if runner.replacement().is_after_each_job() {
+        labels.insert(REPLACE.to_owned(), runner.replacement().to_string());
+    }
     labels
 }
 
@@ -101,7 +107,10 @@ pub(crate) fn decode(
     .with_engine_access(
         read_optional(labels, ENGINE, str::parse::<EngineAccess>)?.unwrap_or_default(),
     )
-    .with_gpu_access(read_optional(labels, GPU, str::parse::<GpuAccess>)?.unwrap_or_default()))
+    .with_gpu_access(read_optional(labels, GPU, str::parse::<GpuAccess>)?.unwrap_or_default())
+    .with_replacement(
+        read_optional(labels, REPLACE, str::parse::<Replacement>)?.unwrap_or_default(),
+    ))
 }
 
 fn read<'a, T>(
@@ -252,6 +261,27 @@ mod tests {
 
         assert!(!labels.contains_key(GPU));
         assert_eq!(decode(&labels).unwrap().gpu_access(), GpuAccess::None);
+    }
+
+    #[test]
+    fn reads_back_a_runner_replaced_after_each_job() {
+        let definition = definition().with_replacement(Replacement::AfterEachJob);
+
+        let labels = encode(&definition);
+
+        assert_eq!(
+            labels.get(REPLACE).map(String::as_str),
+            Some("after-each-job")
+        );
+        assert_eq!(decode(&labels).unwrap(), definition);
+    }
+
+    #[test]
+    fn reads_a_runner_without_a_replace_label_as_never_replaced() {
+        let labels = encode(&definition());
+
+        assert!(!labels.contains_key(REPLACE));
+        assert_eq!(decode(&labels).unwrap().replacement(), Replacement::Never);
     }
 
     #[test]

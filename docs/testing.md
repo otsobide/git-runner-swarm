@@ -52,16 +52,26 @@ Worth knowing about:
   registers once, passes labels and `--ephemeral` only when asked,
   hides the token from the runner, and exits as a runner that could not
   register when it cannot, even stopped while it tries.
+- `swarm-github/tests/account.rs` runs the account on GitHub against a
+  stand-in for GitHub's API, an HTTP server each test starts: the path
+  of each request, for a repository and for an organization, the token
+  in its `Authorization` header and nowhere else, the runners read page
+  after page, no redirect followed, and what is made of each answer
+  GitHub can give. Nothing tests it against GitHub itself.
 - `swarm-docker/tests/docker_runtime.rs` runs the Docker runtime against
   the engine.
 - `swarm-http/tests/` drives the router with requests, against the
   in-memory runtime; `hosts.rs` there, with requests sent to names the
-  panel is not served as, and from pages of other sites.
+  panel is not served as, and from pages of other sites; `forge.rs`,
+  with a panel given an account that answers as each test has it.
 - `swarm-server/tests/server.rs` starts the binary as a process: that it
   reads its environment, refuses bad settings and an unreachable Docker,
   refuses what is sent to another name, checks a panel's health when
   run as `healthcheck`, stops cleanly on SIGTERM, and never logs a
-  runner's token.
+  runner's token. Given a GitHub token and a stand-in for GitHub's API,
+  that it asks that API and no other with that token, replaces a
+  finished runner with no one asking, and never logs its token or
+  those GitHub issues it, at trace level.
 
 ### The web panel
 
@@ -103,7 +113,11 @@ Before the tests, Playwright:
 2. builds the panel from the repository's `Dockerfile` and starts it with
    `e2e/compose.yaml` (Compose project `grs-e2e`, on
    `127.0.0.1:18090`), given the host's Docker and told to run GitHub
-   runners from the stand-in image.
+   runners from the stand-in image;
+3. starts, from the same file, a second panel on the same Docker
+   (`127.0.0.1:18092`) given an account on GitHub, and the stand-in for
+   GitHub's API it is told to ask (`e2e/fake-github`, on
+   `127.0.0.1:18094`).
 
 After them, it deletes the runners the tests created and stops the
 panel.
@@ -116,6 +130,7 @@ panel.
 | `statuses.spec.ts`    | A runner that cannot register, shown as one and stopped rather than restarted, and a runner finishing its one job. |
 | `persistence.spec.ts` | Runners outliving the panel: restarted, it finds them again.                                                      |
 | `logs.spec.ts`        | A runner's logs from its row: what its container wrote, kept current while open, and why a runner failed.         |
+| `github.spec.ts`      | The panel with an account on GitHub: a runner created with a token it asks GitHub for, removed from GitHub when deleted, shown with what GitHub says of it, and replaced after each job; and none of it on the panel without one. |
 
 **The stand-in runner image** is laid out like GitHub's (a `runner`
 user, `/home/runner`, `config.sh` and `run.sh`), so the panel's own
@@ -131,6 +146,20 @@ network:
 
 The tests read those files inside the runners' containers, to check
 what each runner was really started with.
+
+**The stand-in for GitHub's API** (`e2e/fake-github`, a few lines of
+Node) answers what the panel with an account asks: it issues
+registration tokens (`FAKE-REGISTRATION-TOKEN-1`, `-2`, …), lists
+runners and removes them, to the panel's token and no other. Nothing
+registers with it, the runners being stand-ins too: the runners it
+lists are those a test has it list, under `/_fake`, where the tests
+also read everything the panel asked it. So a test checks that GitHub
+was asked to remove a runner, and that the token a runner registered
+with is one GitHub issued. The panel without an account sees the same
+runners, on the same Docker, and asks GitHub nothing.
+
+What they cannot show is GitHub itself: that it takes the requests as
+the stand-in does, and which permissions it asks of a token.
 
 **Real runners are safe**: the tests only create, and only delete,
 runners of owners starting `e2e-` (and `contract-`), so they can run on

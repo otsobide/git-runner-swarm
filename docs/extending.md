@@ -1,8 +1,9 @@
 # Extending
 
 The panel is built so that what varies is an adapter: another runner
-image, another forge or another engine is added beside what is there,
-without changing the use cases. How the pieces fit is in
+image, another forge, another engine or another way of holding an
+account on a forge is added beside what is there, without changing the
+use cases. How the pieces fit is in
 [architecture.md](architecture.md).
 
 ## Another runner image
@@ -129,8 +130,57 @@ A forge is a variant of `Forge`, plus at least one image that serves it.
    where each forge shows a registration token. Racks already name the
    forge's host when it is not `github.com`.
 
-5. **The README and these docs**: say the forge is supported, and how to
+5. **An account on the forge**, if the panel is to ask it for tokens
+   itself: an adapter of `ForgeAccount`, as below. A forge works
+   without one, each runner created from a token a person brings.
+
+6. **The README and these docs**: say the forge is supported, and how to
    get its tokens.
+
+## Another account on a forge
+
+What the panel asks a forge itself is an adapter of the `ForgeAccount`
+port: a registration token for a scope, the runners the forge lists
+there, and to forget one by its name. `GitHubTokenAccount`, in
+`swarm-github`, is the one there is: GitHub's REST API, asked with a
+personal access token.
+
+A **GitHub App** would be another, beside it in `swarm-github`: the
+same three requests, each sent with an installation's token rather than
+a person's, which the adapter gets from GitHub with a JWT signed by the
+App's key, and renews when it expires. Nothing else changes: the use
+cases know an account, not how it is held. Another forge's account
+(Gitea's, with one of its access tokens) is an adapter in that forge's
+crate.
+
+An account's adapter must:
+
+- **say which forge it is on, and where** (`forge`, `address`): it is
+  asked only about runners whose URL starts with that address;
+- **keep its credential to itself**: sent to the forge's API and nowhere
+  else (no redirect followed), in no `Debug` output, no log and no
+  error;
+- **tell failures apart** with `ForgeError`: the credential refused,
+  saying what it must be allowed (`Refused`); a scope the forge does not
+  know or show it (`ScopeNotFound`); the forge out of reach
+  (`Unreachable`); anything else (`Failed`). The messages are shown to
+  the person at the panel, in the form or in the log;
+- **list every runner of a scope**, however many pages that takes, each
+  with the name the forge lists it under: the panel finds its own by
+  name, ignoring case;
+- **take a runner the forge does not list for removed**: forgetting one
+  already forgotten is no error;
+- **not wait for ever**: the panel's lists wait on it when what the
+  forge said has grown old.
+
+Then read its credential in `swarm-server/src/config.rs`, as
+`GRS_GITHUB_TOKEN` is read, into a type whose `Debug` shows nothing,
+and give the service the account in `account()` in `main.rs`
+(`RunnerService::with_account`; the first given for a forge at an
+address is the one used). Its tests should mirror
+`swarm-github/tests/account.rs`: each request against a stand-in for
+the forge's API, checking where it goes and with what, and each answer
+the forge can give.
 
 ## Another engine
 

@@ -6,7 +6,9 @@ How to work on git-runner-swarm. How it is built is in
 
 ## What you need
 
-- **Rust 1.98** or newer (edition 2024), with `rustfmt` and `clippy`.
+- **Rust 1.98** or newer (edition 2024), with `rustfmt` and `clippy`,
+  and a C compiler (`gcc` or `clang`): one dependency, the cryptography
+  under TLS, is C, which Cargo builds.
 - **Node 26** (`web/.node-version`), with npm.
 - **Docker**, with Compose v2 and BuildKit: for the image, the Docker
   tests and the end-to-end tests.
@@ -29,12 +31,13 @@ backend/                  the Rust workspace
   crates/swarm-application/  use cases and ports
   crates/swarm-docker/    the Docker runtime adapter
   crates/swarm-memory/    the in-memory runtime adapter
-  crates/swarm-github/    GitHub's official image adapter
+  crates/swarm-github/    GitHub's adapters: its official image, an account on it
   crates/swarm-http/      the API and the web panel's server
   crates/swarm-server/    the binary: configuration and wiring
 web/                      the Vue web panel
 e2e/                      end-to-end tests (Playwright), and the screenshots
   fake-runner/            a stand-in for GitHub's runner image
+  fake-github/            a stand-in for GitHub's API
   screenshots/            what the documentation's screenshots show
 docs/                     this documentation, and its images
 Dockerfile                the panel's image: web, backend, distroless
@@ -79,6 +82,24 @@ GRS_GITHUB_IMAGE=git-runner-swarm-e2e-runner:latest cargo run -p swarm-server
 
 Delete the runners you create when you are done: they are real
 containers, and outlive the server.
+
+### With an account on GitHub, without GitHub
+
+The stand-in for GitHub's API the end-to-end tests use runs on its own,
+with Node, and the backend takes it for GitHub when told to. It issues
+tokens, lists the runners it is told to list (see the head of
+`e2e/fake-github/server.mjs`), and answers only the token below:
+
+```sh
+PORT=18094 node e2e/fake-github/server.mjs
+cd backend
+GRS_GITHUB_TOKEN=e2e-github-token GRS_GITHUB_API=http://127.0.0.1:18094 \
+  GRS_GITHUB_IMAGE=git-runner-swarm-e2e-runner:latest cargo run -p swarm-server
+```
+
+The form then takes a runner without a token, and offers to replace a
+runner taking one job after it, which the stand-in runner finishes in
+three seconds.
 
 ### The image
 

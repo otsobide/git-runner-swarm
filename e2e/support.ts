@@ -81,15 +81,15 @@ export function fileIn(runner: Runner, file: string): string {
   return docker('exec', containerOf(runner), 'cat', `/home/runner/${file}`)
 }
 
-export async function waitForPanel(timeoutMs = 60_000): Promise<void> {
+export async function waitForPanel(timeoutMs = 60_000, url = panelUrl): Promise<void> {
   const deadline = Date.now() + timeoutMs
   for (;;) {
     try {
-      if ((await fetch(`${panelUrl}/api/health`)).ok) return
+      if ((await fetch(`${url}/api/health`)).ok) return
     } catch {
       // Not listening yet.
     }
-    if (Date.now() > deadline) throw new Error(`the panel at ${panelUrl} did not come up`)
+    if (Date.now() > deadline) throw new Error(`the panel at ${url} did not come up`)
     await new Promise((resolve) => setTimeout(resolve, 500))
   }
 }
@@ -103,3 +103,10 @@ export function rack(page: Page, name: string): Locator {
 export function row(page: Page, ownerName: string, name: string): Locator {
   return rack(page, ownerName).locator('li.row', { has: page.getByRole('heading', { level: 3, name, exact: true }) })
 }
+
+/**
+ * The second panel the tests start, `panel-locked` in compose.yaml: one
+ * that asks for a password, and keeps its runners in memory. There is
+ * none when the tests are given a panel already running.
+ */
+export const lockedPanel = { url: 'http://127.0.0.1:18091', password: 'e2e-correct-horse' } as const

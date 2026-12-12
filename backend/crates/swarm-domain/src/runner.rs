@@ -77,6 +77,16 @@ impl Runner {
     pub fn created_at(&self) -> SystemTime {
         self.created_at
     }
+
+    /// Whether the runner took the one job it was to take, and is done: a
+    /// runner taking a single job whose container exited with 0. One that
+    /// failed, or could not register, is not: another in its place would
+    /// likely do the same.
+    pub fn finished_its_job(&self) -> bool {
+        self.definition.lifecycle().is_ephemeral()
+            && self.status == RunnerStatus::Exited
+            && self.exit_code == Some(0)
+    }
 }
 
 #[cfg(test)]
@@ -85,13 +95,17 @@ mod tests {
     use crate::{Forge, RunnerLabels, RunnerLifecycle, RunnerName, RunnerScope};
 
     fn definition() -> RunnerDefinition {
+        taking(RunnerLifecycle::Persistent)
+    }
+
+    fn taking(lifecycle: RunnerLifecycle) -> RunnerDefinition {
         RunnerDefinition::new(
             RunnerId::generate(),
             Forge::GitHub,
             RunnerScope::parse_url("https://github.com/otsobide/mindweaver").unwrap(),
             RunnerName::new("builder").unwrap(),
             RunnerLabels::default(),
-            RunnerLifecycle::Persistent,
+            lifecycle,
         )
     }
 
@@ -147,5 +161,37 @@ mod tests {
         assert!(!exited(1).could_not_register());
         assert!(!exited(0).could_not_register());
         assert!(!running.could_not_register());
+    }
+
+    #[test]
+    fn has_finished_its_job_once_a_runner_taking_one_exits_cleanly() {
+        let runner = |lifecycle, status, code: Option<i64>| {
+            let runner = Runner::new(
+                taking(lifecycle),
+                ImageReference::new("ghcr.io/actions/actions-runner:latest").unwrap(),
+                status,
+                SystemTime::UNIX_EPOCH,
+            );
+            match code {
+                Some(code) => runner.with_exit_code(code),
+                None => runner,
+            }
+        };
+        let ephemeral = RunnerLifecycle::Ephemeral;
+
+        assert!(runner(ephemeral, RunnerStatus::Exited, Some(0)).finished_its_job());
+        assert!(!runner(ephemeral, RunnerStatus::Exited, Some(1)).finished_its_job());
+        assert!(
+            !runner(
+                ephemeral,
+                RunnerStatus::Exited,
+                Some(Runner::UNREGISTERED_EXIT_CODE)
+            )
+            .finished_its_job()
+        );
+        assert!(!runner(ephemeral, RunnerStatus::Running, None).finished_its_job());
+        assert!(
+            !runner(RunnerLifecycle::Persistent, RunnerStatus::Exited, Some(0)).finished_its_job()
+        );
     }
 }

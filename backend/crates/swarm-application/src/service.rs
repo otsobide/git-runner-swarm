@@ -1,5 +1,8 @@
+mod forge_views;
+
 use std::fmt;
 use std::sync::Arc;
+use std::time::Instant;
 
 use futures_util::lock::Mutex;
 use swarm_domain::{
@@ -10,6 +13,7 @@ use swarm_domain::{
 use thiserror::Error;
 
 use crate::RunnerImages;
+use crate::forge_view::ForgeViews;
 use crate::ports::{ForgeAccount, ForgeError, RunnerImage, RunnerRuntime, RuntimeError};
 
 /// What the panel does with runners: each method is one use case.
@@ -22,6 +26,8 @@ pub struct RunnerService {
     /// The accounts the panel has on forges: none, unless it is given
     /// one. See [`RunnerService::with_account`].
     accounts: Vec<Arc<dyn ForgeAccount>>,
+    /// What the forges last said of the runners, kept for a short while.
+    views: ForgeViews,
 }
 
 /// What a runner is to be created as, and the token it registers with,
@@ -116,6 +122,7 @@ impl RunnerService {
             images,
             creating: Mutex::new(()),
             accounts: Vec::new(),
+            views: ForgeViews::default(),
         }
     }
 
@@ -217,7 +224,9 @@ impl RunnerService {
         };
         let spec = image.launch_spec(&definition, &token);
         self.runtime.ensure_image(&spec.image).await?;
-        Ok(self.runtime.launch(&definition, &spec).await?)
+        let runner = self.runtime.launch(&definition, &spec).await?;
+        self.changed_on_its_forge(&definition);
+        Ok(runner)
     }
 
     /// The runners `filter` matches, newest first, and by name among
@@ -268,7 +277,9 @@ impl RunnerService {
     /// When there is no such runner, or the runtime fails to start it.
     pub async fn start(&self, id: RunnerId) -> Result<Runner, RunnerError> {
         self.runtime.start(id).await?;
-        self.get(id).await
+        let runner = self.get(id).await?;
+        self.changed_on_its_forge(runner.definition());
+        Ok(runner)
     }
 
     /// Stops a runner, and answers it as it is once stopped. Its forge
@@ -279,7 +290,9 @@ impl RunnerService {
     /// When there is no such runner, or the runtime fails to stop it.
     pub async fn stop(&self, id: RunnerId) -> Result<Runner, RunnerError> {
         self.runtime.stop(id).await?;
-        self.get(id).await
+        let runner = self.get(id).await?;
+        self.changed_on_its_forge(runner.definition());
+        Ok(runner)
     }
 
     /// Deletes a runner: removes its container, stopping it first if it
@@ -307,6 +320,7 @@ impl RunnerService {
         self.runtime.remove(id).await?;
         if let Some(runner) = runner {
             self.forget_on_its_forge(runner.definition()).await;
+            self.changed_on_its_forge(runner.definition());
         }
         Ok(())
     }
@@ -387,6 +401,16 @@ impl RunnerService {
                 %scope,
                 "deleted the runner, but its forge still lists it: {error}"
             );
+        }
+    }
+
+    /// Notes that a runner was just created, started, stopped or deleted:
+    /// what its forge said of its scope's runners before is current no
+    /// more, and is asked again the next time it is wanted.
+    fn changed_on_its_forge(&self, changed: &RunnerDefinition) {
+        if self.account_for(changed.forge(), changed.scope()).is_some() {
+            self.views
+                .changed(changed.forge(), changed.scope(), Instant::now());
         }
     }
 

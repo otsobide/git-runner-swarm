@@ -15,6 +15,24 @@ use crate::ports::{
     RunnerImage, RunnerRuntime, RuntimeError,
 };
 
+/// A persistent runner of the scope at `url`, running, as a runtime would
+/// hold it.
+pub(crate) fn a_runner(url: &str, name: &str) -> Runner {
+    Runner::new(
+        RunnerDefinition::new(
+            RunnerId::generate(),
+            Forge::GitHub,
+            RunnerScope::parse_url(url).unwrap(),
+            RunnerName::new(name).unwrap(),
+            swarm_domain::RunnerLabels::default(),
+            swarm_domain::RunnerLifecycle::Persistent,
+        ),
+        ImageReference::new("github-official:latest").unwrap(),
+        RunnerStatus::Running,
+        SystemTime::UNIX_EPOCH,
+    )
+}
+
 /// A runner image that starts `<key>:latest` and passes the runner's name
 /// and token in its environment.
 pub(crate) struct FakeImage {
@@ -236,6 +254,8 @@ pub(crate) struct FakeAccount {
     address: ForgeAddress,
     tokens_asked_for: Mutex<Vec<RunnerScope>>,
     removed: Mutex<Vec<(RunnerScope, RunnerName)>>,
+    listed: Mutex<Vec<(RunnerScope, Vec<ForgeRunner>)>>,
+    listings_asked_for: Mutex<Vec<RunnerScope>>,
     failing: Mutex<bool>,
 }
 
@@ -245,6 +265,8 @@ impl Default for FakeAccount {
             address: ForgeAddress::parse("https://github.com").unwrap(),
             tokens_asked_for: Mutex::default(),
             removed: Mutex::default(),
+            listed: Mutex::default(),
+            listings_asked_for: Mutex::default(),
             failing: Mutex::default(),
         }
     }
@@ -254,6 +276,25 @@ impl FakeAccount {
     /// From now on, the forge cannot be reached.
     pub(crate) fn fail(&self) {
         *self.failing.lock().unwrap() = true;
+    }
+
+    /// From now on, the forge can be reached again.
+    pub(crate) fn recover(&self) {
+        *self.failing.lock().unwrap() = false;
+    }
+
+    /// From now on, the forge lists `runners` for the scope at `url`, and
+    /// no others.
+    pub(crate) fn lists(&self, url: &str, runners: impl IntoIterator<Item = ForgeRunner>) {
+        let scope = RunnerScope::parse_url(url).unwrap();
+        let mut listed = self.listed.lock().unwrap();
+        listed.retain(|(listed, _)| !listed.same_as(&scope));
+        listed.push((scope, runners.into_iter().collect()));
+    }
+
+    /// The scopes whose runners the forge was asked for, in order.
+    pub(crate) fn listings_asked_for(&self) -> Vec<RunnerScope> {
+        self.listings_asked_for.lock().unwrap().clone()
     }
 
     /// The scopes a registration token was asked for, in order.
@@ -294,9 +335,17 @@ impl ForgeAccount for FakeAccount {
         Ok(RegistrationToken::new(format!("FORGE-TOKEN-{}", asked.len())).unwrap())
     }
 
-    async fn runners(&self, _scope: &RunnerScope) -> Result<Vec<ForgeRunner>, ForgeError> {
+    async fn runners(&self, scope: &RunnerScope) -> Result<Vec<ForgeRunner>, ForgeError> {
+        self.listings_asked_for.lock().unwrap().push(scope.clone());
         self.reached()?;
-        Ok(Vec::new())
+        Ok(self
+            .listed
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(listed, _)| listed.same_as(scope))
+            .map(|(_, runners)| runners.clone())
+            .unwrap_or_default())
     }
 
     async fn remove_runner(

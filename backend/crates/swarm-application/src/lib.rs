@@ -6,11 +6,13 @@
 //! it runs: an adapter of [`ports::RunnerImage`] knows how to start one
 //! image, and an adapter of the runtime port knows one engine.
 
+mod forge_view;
 mod images;
 pub mod ports;
 mod service;
 #[cfg(test)]
 mod testing;
 
+pub use forge_view::{ForgeStatus, ForgeView};
 pub use images::RunnerImages;
 pub use service::{CreateRunner, RunnerError, RunnerService};

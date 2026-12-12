@@ -11,7 +11,7 @@ import { useSession } from './state/useSession'
  */
 const props = defineProps<{ gateway: RunnersGateway }>()
 
-const { session, error, ended, logIn, end } = useSession(props.gateway)
+const { session, error, ended, logIn, logOut, end } = useSession(props.gateway)
 
 /**
  * The gateway the panel itself works through. A session that ends while
@@ -22,7 +22,7 @@ const watched = noticingSessionEnd(props.gateway, end)
 </script>
 
 <template>
-  <App v-if="session?.authenticated" :gateway="watched" />
+  <App v-if="session?.authenticated" :gateway="watched" :log-out="session.login ? logOut : undefined" />
 
   <div v-else class="page">
     <header class="masthead">

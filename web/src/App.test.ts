@@ -7,8 +7,8 @@ import { aRunner, FakeGateway } from './testing/fakeGateway'
 
 const mounted: ReturnType<typeof mount>[] = []
 
-async function app(gateway: FakeGateway) {
-  const wrapper = mount(App, { props: { gateway }, attachTo: document.body })
+async function app(gateway: FakeGateway, logOut?: () => Promise<void>) {
+  const wrapper = mount(App, { props: { gateway, logOut }, attachTo: document.body })
   mounted.push(wrapper)
   await flushPromises()
   return wrapper
@@ -91,6 +91,33 @@ describe('App', () => {
     await button(wrapper, 'Stop').trigger('click')
     await flushPromises()
     expect(wrapper.find('[role="alert"]').text()).toContain('the container engine failed: conflict')
+
+    await button(wrapper, 'Dismiss').trigger('click')
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+  })
+
+  it('offers to log out only where there is something to log out of', async () => {
+    let loggedOut = 0
+    const open = await app(new FakeGateway())
+    const locked = await app(new FakeGateway(), async () => {
+      loggedOut++
+    })
+
+    expect(open.findAll('button').map((button) => button.text())).not.toContain('Log out')
+    await button(locked, 'Log out').trigger('click')
+    await flushPromises()
+
+    expect(loggedOut).toBe(1)
+  })
+
+  it('says why logging out failed, until dismissed', async () => {
+    const wrapper = await app(new FakeGateway(), async () => {
+      throw new GatewayError('The panel’s server cannot be reached. Check that it is running.', null, null)
+    })
+
+    await button(wrapper, 'Log out').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[role="alert"]').text()).toContain('The panel’s server cannot be reached.')
 
     await button(wrapper, 'Dismiss').trigger('click')
     expect(wrapper.find('[role="alert"]').exists()).toBe(false)

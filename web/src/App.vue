@@ -6,11 +6,15 @@ import FilterBar from './components/FilterBar.vue'
 import OwnerRack from './components/OwnerRack.vue'
 import RunnerLogs from './components/RunnerLogs.vue'
 import SwarmStrip from './components/SwarmStrip.vue'
-import type { RunnersGateway } from './core/gateway'
+import { asGatewayError, type RunnersGateway } from './core/gateway'
 import { groupByOwner, isFiltering, type Runner } from './core/runner'
 import { useRunners } from './state/useRunners'
 
-const props = defineProps<{ gateway: RunnersGateway }>()
+const props = defineProps<{
+  gateway: RunnersGateway
+  /** Logs this browser out. Given only when the panel asks for a password, so there is something to log out of. */
+  logOut?: () => Promise<void>
+}>()
 
 const {
   shown,
@@ -69,6 +73,15 @@ async function created(runner: Runner) {
   announcement.value = `Created ${runner.name}. It registers with GitHub as its container starts.`
   await closePanel()
 }
+
+/** Logs out, which puts the login form in the panel's place. Why it could not is said as for anything else. */
+async function leave() {
+  try {
+    await props.logOut?.()
+  } catch (error) {
+    notice.value = asGatewayError(error).message
+  }
+}
 </script>
 
 <template>
@@ -79,6 +92,7 @@ async function created(runner: Runner) {
       <button ref="newRunnerButton" class="button button--primary" type="button" @click="openPanel">
         New runner
       </button>
+      <button v-if="logOut" class="button" type="button" @click="leave">Log out</button>
     </header>
 
     <div class="messages">

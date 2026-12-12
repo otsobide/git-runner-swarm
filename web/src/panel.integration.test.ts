@@ -289,6 +289,32 @@ describe('the panel behind a password', () => {
     expect(wrapper.find('[role="alert"]').exists()).toBe(false)
   })
 
+  it('logs out from the masthead, and asks for the password again', async () => {
+    const gateway = lockedFleet()
+    const wrapper = await enter(gateway)
+    await logIn(wrapper, 'correct horse')
+
+    await clickButton(wrapper, 'Log out')
+
+    expect(gateway.loggedIn).toBe(false)
+    expect(wrapper.find('h2').text()).toBe('Log in')
+    expect(racks(wrapper)).toEqual([])
+    expect(wrapper.find('[role="status"]').exists()).toBe(false)
+    expect(document.activeElement).toBe(select(wrapper, 'Password').element)
+
+    await logIn(wrapper, 'correct horse')
+    expect(racks(wrapper)).toHaveLength(2)
+  })
+
+  it('offers no logging out of a panel that asks for no password', async () => {
+    const wrapper = await enter(fleet())
+
+    expect(racks(wrapper)).toHaveLength(2)
+    expect([...wrapper.element.querySelectorAll('button')].map((button) => button.textContent?.trim())).not.toContain(
+      'Log out',
+    )
+  })
+
   describe('when the session ends', () => {
     beforeEach(() => vi.useFakeTimers())
     afterEach(() => vi.useRealTimers())

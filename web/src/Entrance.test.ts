@@ -69,6 +69,35 @@ describe('Entrance', () => {
     expect(wrapper.findAll('h1')).toHaveLength(1)
   })
 
+  it('offers to log out of a panel that asks for a password, and of no other', async () => {
+    const open = await entrance(new FakeGateway())
+    const gateway = locked()
+    gateway.loggedIn = true
+    const closed = await entrance(gateway)
+
+    const buttons = (wrapper: typeof open) => wrapper.findAll('button').map((button) => button.text())
+    expect(buttons(open)).not.toContain('Log out')
+    expect(buttons(closed)).toContain('Log out')
+  })
+
+  it('shows the login form in the panel’s place once logged out', async () => {
+    const gateway = locked()
+    gateway.loggedIn = true
+    const wrapper = await entrance(gateway)
+
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text() === 'Log out')!
+      .trigger('click')
+    await flushPromises()
+
+    expect(gateway.loggedIn).toBe(false)
+    expect(wrapper.find('h2').text()).toBe('Log in')
+    expect(runners(wrapper)).toEqual([])
+    // Logged out, not found logged out: nothing ended on its own.
+    expect(wrapper.find('[role="status"]').exists()).toBe(false)
+  })
+
   describe('when the server does not answer', () => {
     beforeEach(() => vi.useFakeTimers())
     afterEach(() => vi.useRealTimers())

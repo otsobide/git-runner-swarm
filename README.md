@@ -92,9 +92,6 @@ planned, as adapters of their own. Known limitations:
 
 - Deleting a runner does not remove it from GitHub's list: GitHub drops
   it, offline, after a while, or it can be removed by hand.
-- A runner that cannot register (an expired token, say) is restarted
-  over and over until it is stopped or deleted. The panel shows it as
-  restarting, with its exit code.
 - There is no login.
 
 What changed in each release is in the [changelog](CHANGELOG.md).

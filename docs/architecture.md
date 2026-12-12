@@ -102,7 +102,10 @@ Built from these:
   **conflict** when they would register under the same name in the same
   scope, since the forge would let the second replace the first.
 - `Runner`: a definition plus what the runtime says of it now: image,
-  status, exit code, creation time.
+  status, exit code, creation time. A runner whose container exited
+  with 78 **could not register**: the one code every runner image's
+  command keeps for that, so the panel can tell such a runner from one
+  that failed at its work.
 - `RunnerFilter`: which runners a list asks for (forge, owner,
   repository, scope kind, status, label, free text), and whether one
   runner matches.
@@ -146,6 +149,21 @@ images know nothing of Docker.
 
 `RunnerImages` holds the images runners can be created from, by key,
 and picks a forge's default when a request names none.
+
+Two rules live in the use cases, as no adapter could hold them:
+
+- **Runners are created one at a time.** A name is found free and then
+  taken, and of two runners asked for at once under one name both would
+  find it free; the service holds a lock from the one to the other.
+- **A runner that could not register is stopped, not restarted.** A
+  persistent runner's restart policy starts it again whenever it exits,
+  which is what brings it back after a crash or a reboot, and would
+  have one that cannot register ask its forge the same thing for ever.
+  Docker cannot tell the two apart, so `list` stops any runner it finds
+  being restarted after exiting with 78, and lists it as it then is.
+  The panel lists every five seconds while it is open, so such a runner
+  loops for a few seconds; with no panel open and nothing else listing,
+  it loops until something does.
 
 `RunnerError` says why a use case failed: no such runner, the name is
 taken in that scope, no such image, an image of another forge, no image
@@ -234,7 +252,11 @@ gives its containers a short bash script as their command:
 
 1. If the container has never registered (no `.runner` file), it runs
    `config.sh --unattended --replace --work _work --url … --token …
-   --name …`, plus `--labels` and `--ephemeral` when they apply.
+   --name …`, plus `--labels` and `--ephemeral` when they apply. If
+   that fails, it exits with 78, whatever `config.sh` exited with: the
+   runner could not register. Asked to stop meanwhile, it waits for
+   what registering comes to, so its exit code says even then whether
+   the runner registered.
 2. It unsets `RUNNER_TOKEN`, so the jobs the runner runs (which inherit
    its environment) do not see it.
 3. It `exec`s `run.sh`, so the runner is the process `docker stop`

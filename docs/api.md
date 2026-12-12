@@ -40,6 +40,7 @@ loudly.
   "image": "ghcr.io/actions/actions-runner:latest",
   "status": "running",
   "exit_code": null,
+  "registration_failed": false,
   "created_at": 1794219413
 }
 ```
@@ -62,12 +63,16 @@ loudly.
 | `image`      | string          | The image its container runs.                                                                       |
 | `status`     | string          | Its container's state: `created`, `running`, `restarting`, `paused`, `exited` or `dead`.            |
 | `exit_code`  | number or null  | What its container last exited with, while `exited`, `restarting` or `dead`; `null` otherwise.      |
+| `registration_failed` | boolean | Whether it last exited because it could not register (an `exit_code` of `78`).                      |
 | `created_at` | number          | When it was created, in seconds since the Unix epoch.                                               |
 
 The status is Docker's, not GitHub's: `running` means the container
 runs, not that GitHub sees the runner online. An `exited` runner with
 an `exit_code` other than `0` failed; the web panel shows it as
-*Failed*.
+*Failed*, or as *Could not register* when `registration_failed` says
+so: its token expired or is another repository's, or GitHub could not
+be reached. Such a runner is stopped rather than restarted; starting it
+tries to register it again.
 
 ## `GET /api/health`
 
@@ -112,6 +117,10 @@ Every runner, newest first (and by name among runners created at the
 same second). Query parameters narrow the list; each is optional, an
 empty one is ignored, and runners must match all that are given.
 
+A persistent runner found being restarted after it could not register
+is stopped before the list is answered, and listed as it then is:
+`exited`, with `registration_failed`.
+
 | Parameter    | Matches runners…                                                   |
 | ------------ | ------------------------------------------------------------------ |
 | `forge`      | of this forge: `github`                                            |
@@ -145,6 +154,7 @@ curl 'http://localhost:8080/api/runners?owner=lumen-labs&label=gpu'
     "image": "ghcr.io/actions/actions-runner:latest",
     "status": "running",
     "exit_code": null,
+    "registration_failed": false,
     "created_at": 1794219413
   }
 ]

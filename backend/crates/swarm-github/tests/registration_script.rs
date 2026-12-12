@@ -6,11 +6,13 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use swarm_application::ports::{LaunchSpec, RunnerImage};
 use swarm_domain::{
-    Forge, RegistrationToken, RunnerDefinition, RunnerId, RunnerLabels, RunnerLifecycle,
+    Forge, RegistrationToken, Runner, RunnerDefinition, RunnerId, RunnerLabels, RunnerLifecycle,
     RunnerName, RunnerScope,
 };
 use swarm_github::GitHubOfficialImage;
@@ -51,10 +53,11 @@ fn write_script(directory: &Path, name: &str, body: &str) {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// Runs the spec's command in `directory`, with the spec's environment and
-/// nothing else but `PATH`, as a container would.
-fn start(directory: &Path, spec: &LaunchSpec) -> Output {
-    Command::new(&spec.command[0])
+/// The spec's command in `directory`, with the spec's environment and
+/// nothing else but `PATH`, as a container would run it.
+fn command(directory: &Path, spec: &LaunchSpec) -> Command {
+    let mut command = Command::new(&spec.command[0]);
+    command
         .args(&spec.command[1..])
         .current_dir(directory)
         .env_clear()
@@ -63,9 +66,44 @@ fn start(directory: &Path, spec: &LaunchSpec) -> Output {
             spec.environment
                 .iter()
                 .map(|variable| (variable.name(), variable.value())),
-        )
-        .output()
-        .unwrap()
+        );
+    command
+}
+
+/// Runs the spec's command in `directory` to its end.
+fn start(directory: &Path, spec: &LaunchSpec) -> Output {
+    command(directory, spec).output().unwrap()
+}
+
+/// Runs the spec's command in `directory`, and sends it SIGTERM, as
+/// `docker stop` does, once `config.sh` is under way: a stand-in that
+/// says so in `config.started`, then takes a moment over `registering`.
+fn stopped_while(directory: &Path, spec: &LaunchSpec, registering: &str) -> Output {
+    write_script(
+        directory,
+        "config.sh",
+        &format!("touch config.started; sleep 1; {registering}"),
+    );
+    let script = command(directory, spec)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let waiting = Instant::now();
+    while !directory.join("config.started").exists() {
+        assert!(
+            waiting.elapsed() < Duration::from_secs(10),
+            "config.sh never ran"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    let sent = Command::new("kill")
+        .args(["-TERM", &script.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+    script.wait_with_output().unwrap()
 }
 
 fn config_args(directory: &Path) -> Vec<String> {
@@ -155,11 +193,49 @@ fn runs_the_runner_without_the_token_in_its_environment() {
 }
 
 #[test]
-fn fails_without_running_the_runner_when_it_cannot_register() {
+fn exits_as_a_runner_that_could_not_register_without_running_it() {
     let directory = runner_directory(true);
 
     let output = start(directory.path(), &spec("", RunnerLifecycle::Persistent));
 
-    assert!(!output.status.success());
+    assert_eq!(
+        output.status.code().map(i64::from),
+        Some(Runner::UNREGISTERED_EXIT_CODE)
+    );
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("Http response code: NotFound"), "{said}");
+    assert!(said.contains("could not register"), "{said}");
+    assert!(!directory.path().join("run.env").exists());
+}
+
+#[test]
+fn says_it_could_not_register_even_when_stopped_while_registering() {
+    let directory = runner_directory(true);
+
+    let output = stopped_while(
+        directory.path(),
+        &spec("", RunnerLifecycle::Persistent),
+        "exit 1",
+    );
+
+    assert_eq!(
+        output.status.code().map(i64::from),
+        Some(Runner::UNREGISTERED_EXIT_CODE)
+    );
+    assert!(!directory.path().join("run.env").exists());
+}
+
+#[test]
+fn stops_cleanly_once_registered_when_stopped_while_registering() {
+    let directory = runner_directory(false);
+
+    let output = stopped_while(
+        directory.path(),
+        &spec("", RunnerLifecycle::Persistent),
+        "touch .runner",
+    );
+
+    assert_eq!(output.status.code(), Some(0));
+    assert!(directory.path().join(".runner").exists());
     assert!(!directory.path().join("run.env").exists());
 }

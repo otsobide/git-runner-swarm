@@ -8,6 +8,7 @@ import {
   type RunnerImage,
   toQuery,
 } from '../core/runner'
+import type { Session } from '../core/session'
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>
 
@@ -77,6 +78,21 @@ export function httpGateway(
     async runnerLogs(id, lines = LOG_LINES) {
       const answer = await request<{ lines: LogLine[] }>(`${runner(id)}/logs?lines=${lines}`)
       return answer.lines
+    },
+
+    session() {
+      return request<Session>('/session')
+    },
+
+    // The session is a cookie the server sets and the browser keeps: the
+    // panel never holds it, and sends it with every request without being
+    // told to.
+    logIn(password) {
+      return request<void>('/session', { method: 'POST', body: JSON.stringify({ password }) })
+    },
+
+    logOut() {
+      return request<void>('/session', { method: 'DELETE' })
     },
   }
 }

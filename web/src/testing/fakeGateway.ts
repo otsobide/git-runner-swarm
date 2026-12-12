@@ -1,5 +1,6 @@
 import { GatewayError, type RunnersGateway } from '../core/gateway'
 import { LOG_LINES, type LogLine, type NewRunner, type Runner, type RunnerFilters, type RunnerImage } from '../core/runner'
+import type { Session } from '../core/session'
 
 /** A runner as the API would answer it, with whatever differs given. */
 export function aRunner(overrides: Partial<Runner> = {}): Runner {
@@ -39,6 +40,8 @@ export const officialImage: RunnerImage = {
  * response: changing `runners` is a change on the server, seen on the
  * next call. Filters match on owner and status alone, which is as much as
  * the panel's state needs of them. `failWith` makes the next call fail.
+ * Given a `password`, it refuses everything but the session's own calls
+ * until logged in, as the API does.
  */
 export class FakeGateway implements RunnersGateway {
   runners: Runner[]
@@ -47,6 +50,10 @@ export class FakeGateway implements RunnersGateway {
   failWith: GatewayError | null = null
   /** What each runner has logged, by its id. */
   logs: Record<string, LogLine[]> = {}
+  /** The password the panel asks for, or null for a panel that asks for none. */
+  password: string | null = null
+  /** Whether this browser is logged in. Set back to false, its session has ended on the server. */
+  loggedIn = false
 
   constructor(runners: Runner[] = []) {
     this.runners = runners
@@ -109,12 +116,33 @@ export class FakeGateway implements RunnersGateway {
     return (this.logs[id] ?? []).slice(-lines).map((line) => ({ ...line }))
   }
 
-  private record(call: string) {
+  async session(): Promise<Session> {
+    this.record('session', 'open')
+    return { login: this.password !== null, authenticated: this.password === null || this.loggedIn }
+  }
+
+  async logIn(password: string): Promise<void> {
+    this.record('log in', 'open')
+    if (this.password === null) return
+    if (password !== this.password) throw new GatewayError('that is not the panel\'s password', 401, null)
+    this.loggedIn = true
+  }
+
+  async logOut(): Promise<void> {
+    this.record('log out', 'open')
+    this.loggedIn = false
+  }
+
+  /** Records a call, and fails it as asked to, or for want of a session unless it is `open` to anyone. */
+  private record(call: string, open?: 'open') {
     this.calls.push(call)
     const failure = this.failWith
     if (failure !== null) {
       this.failWith = null
       throw failure
+    }
+    if (open === undefined && this.password !== null && !this.loggedIn) {
+      throw new GatewayError('this panel asks for its password: log in, or send it as a bearer token', 401, null)
     }
   }
 

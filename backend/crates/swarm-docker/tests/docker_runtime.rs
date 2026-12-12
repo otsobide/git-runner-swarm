@@ -14,7 +14,7 @@ use bollard::Docker;
 use bollard::models::RestartPolicyNameEnum;
 use bollard::query_parameters::InspectContainerOptions;
 use swarm_application::ports::{
-    EnvironmentVariable, LaunchSpec, RestartPolicy, RunnerRuntime, RuntimeError,
+    EnvironmentVariable, LaunchSpec, OwnEngine, RestartPolicy, RunnerRuntime, RuntimeError,
 };
 use swarm_docker::{DockerRuntime, EngineSocket, GpuDevices};
 use swarm_domain::{
@@ -448,6 +448,470 @@ async fn removes_a_runner_and_then_knows_it_no_more() {
         runtime.stop(id).await,
         Err(RuntimeError::NotFound(_))
     ));
+}
+
+/// The image the engines of runners' own run, unless the runtime is told.
+const ENGINE_IMAGE: &str = "docker:29-dind";
+
+/// What a runner of the tests' image shares with an engine of its own: a
+/// work directory the image lacks, for a user of its own; a copy of a
+/// directory the image has, which is nobody's there; and the socket
+/// where a Docker CLI would look.
+fn shares() -> OwnEngine {
+    OwnEngine {
+        shared: vec!["/work".to_owned()],
+        copied: vec!["/home".to_owned()],
+        socket: "/var/run/docker.sock".to_owned(),
+        group: 4242,
+        user: 1234,
+    }
+}
+
+/// A runner to be given an engine of its own, and how to start it.
+fn with_own_engine(name: &str) -> (RunnerDefinition, LaunchSpec) {
+    let mut spec = sleeping();
+    spec.own_engine = Some(shares());
+    (definition(name).with_engine_access(EngineAccess::Own), spec)
+}
+
+/// The name of the container of the engine of a runner's own.
+fn engine_of(id: RunnerId) -> String {
+    format!("git-runner-swarm-{id}-docker")
+}
+
+/// Runs the Docker CLI, and answers what it wrote, trimmed.
+fn docker(arguments: &[&str]) -> String {
+    let ran = Command::new("docker").args(arguments).output().unwrap();
+    assert!(
+        ran.status.success(),
+        "docker {arguments:?}: {}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    String::from_utf8(ran.stdout).unwrap().trim().to_owned()
+}
+
+/// Runs a command in a container, and answers what it wrote, trimmed.
+fn inside(container: &str, command: &[&str]) -> String {
+    docker(&[&["exec", container], command].concat())
+}
+
+/// The volumes labelled as parts of the engine of a runner's own, in
+/// alphabetical order.
+fn engine_volumes(id: RunnerId) -> Vec<String> {
+    let label = format!("label=git-runner-swarm.engine-of={id}");
+    let mut volumes: Vec<String> = docker(&["volume", "ls", "--quiet", "--filter", &label])
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    volumes.sort_unstable();
+    volumes
+}
+
+/// Removes a test's runner and the engine of its own when the test ends,
+/// passed or not: the containers, and the volumes they shared.
+struct RemovedWithEngine(RunnerId);
+
+impl Drop for RemovedWithEngine {
+    fn drop(&mut self) {
+        let runner = format!("git-runner-swarm-{}", self.0);
+        let _ = Command::new("docker")
+            .args(["rm", "--force", "--volumes"])
+            .args([
+                &runner,
+                &format!("{runner}-docker"),
+                &format!("{runner}-docker-setup"),
+            ])
+            .output();
+        let label = format!("label=git-runner-swarm.engine-of={}", self.0);
+        let listed = Command::new("docker")
+            .args(["volume", "ls", "--quiet", "--filter", &label])
+            .output();
+        for volume in listed
+            .map(|listed| String::from_utf8_lossy(&listed.stdout).into_owned())
+            .unwrap_or_default()
+            .lines()
+        {
+            let _ = Command::new("docker")
+                .args(["volume", "rm", volume])
+                .output();
+        }
+    }
+}
+
+/// Whether anything is left of a runner in the engine: a container named
+/// after it, or a volume of the engine of its own.
+fn anything_left_of(id: RunnerId) -> bool {
+    containers()
+        .iter()
+        .any(|name| name.contains(&id.to_string()))
+        || !engine_volumes(id).is_empty()
+}
+
+/// What the engine says of a container.
+async fn inspected(name: &str) -> bollard::models::ContainerInspectResponse {
+    Docker::connect_with_defaults()
+        .unwrap()
+        .inspect_container(name, None::<InspectContainerOptions>)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs a Docker engine; run with --include-ignored"]
+async fn gives_a_runner_that_asks_for_it_an_engine_of_its_own() {
+    let runtime = runtime();
+    let (definition, spec) = with_own_engine("own-engine");
+    let limits = RunnerLimits::new(
+        Some(CpuLimit::parse("2").unwrap()),
+        Some(MemoryLimit::parse("1g").unwrap()),
+    );
+    let definition = definition.with_limits(limits);
+    let id = definition.id();
+    let _removed = RemovedWithEngine(id);
+    runtime
+        .ensure_image(&ImageReference::new(IMAGE).unwrap())
+        .await
+        .unwrap();
+
+    let launched = runtime.launch(&definition, &spec).await.unwrap();
+
+    assert_eq!(launched.status(), RunnerStatus::Running);
+    assert_eq!(launched.definition(), &definition);
+    let runner = inspected(&format!("git-runner-swarm-{id}")).await;
+    let own = inspected(&engine_of(id)).await;
+
+    // Its engine: a privileged container of the engine's image, running,
+    // restarted and limited as the runner is.
+    let config = own.config.unwrap();
+    let host = own.host_config.unwrap();
+    assert_eq!(config.image.as_deref(), Some(ENGINE_IMAGE));
+    assert_eq!(
+        config.cmd.unwrap(),
+        [
+            "dockerd",
+            "--host=unix:///var/run/docker.sock",
+            "--group=4242"
+        ]
+    );
+    assert_eq!(host.privileged, Some(true));
+    assert_eq!(
+        host.restart_policy.unwrap().name,
+        Some(RestartPolicyNameEnum::UNLESS_STOPPED)
+    );
+    assert_eq!(host.nano_cpus, Some(2_000_000_000));
+    assert_eq!(host.memory, Some(1024 * 1024 * 1024));
+    assert_eq!(own.state.unwrap().running, Some(true));
+
+    // The runner's, and no runner itself: it is never listed as one.
+    let labels = config.labels.unwrap();
+    assert_eq!(
+        labels.get("git-runner-swarm.engine-of"),
+        Some(&id.to_string())
+    );
+    assert!(!labels.contains_key("git-runner-swarm.managed"));
+    let listed = runtime.list().await.unwrap();
+    assert_eq!(listed.iter().filter(|runner| runner.id() == id).count(), 1);
+    let runners = docker(&[
+        "ps",
+        "--all",
+        "--filter",
+        "label=git-runner-swarm.managed=true",
+        "--format",
+        "{{.Names}}",
+    ]);
+    assert!(!runners.lines().any(|name| name == engine_of(id)));
+
+    // The runner is in its engine's network, and of the socket's group,
+    // with no privilege of its own.
+    let runner_host = runner.host_config.unwrap();
+    assert_eq!(
+        runner_host.network_mode,
+        Some(format!("container:{}", own.id.unwrap()))
+    );
+    assert_eq!(runner_host.group_add, Some(vec!["4242".to_owned()]));
+    assert_eq!(runner_host.privileged, Some(false));
+}
+
+#[tokio::test]
+#[ignore = "needs a Docker engine; run with --include-ignored"]
+async fn shares_a_runners_files_and_its_engines_socket_at_the_same_paths() {
+    let runtime = runtime();
+    let (definition, spec) = with_own_engine("sharing");
+    let id = definition.id();
+    let _removed = RemovedWithEngine(id);
+    runtime
+        .ensure_image(&ImageReference::new(IMAGE).unwrap())
+        .await
+        .unwrap();
+
+    runtime.launch(&definition, &spec).await.unwrap();
+
+    // The volumes: the socket's directory and the work directory in both
+    // containers, at the same paths; the copy in the engine alone.
+    let volumes_of = |mounts: Option<Vec<bollard::models::MountPoint>>| {
+        let mut volumes: Vec<(String, String)> = mounts
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|mount| mount.destination.as_deref() != Some("/var/lib/docker"))
+            .map(|mount| (mount.destination.unwrap(), mount.name.unwrap()))
+            .collect();
+        volumes.sort_unstable();
+        volumes
+    };
+    let volume = |directory: &str| format!("git-runner-swarm-{id}-{directory}");
+    let runner = format!("git-runner-swarm-{id}");
+    assert_eq!(
+        volumes_of(inspected(&runner).await.mounts),
+        [
+            ("/var/run".to_owned(), volume("var-run")),
+            ("/work".to_owned(), volume("work")),
+        ]
+    );
+    assert_eq!(
+        volumes_of(inspected(&engine_of(id)).await.mounts),
+        [
+            ("/home".to_owned(), volume("home")),
+            ("/var/run".to_owned(), volume("var-run")),
+            ("/work".to_owned(), volume("work")),
+        ]
+    );
+    assert_eq!(
+        engine_volumes(id),
+        [volume("home"), volume("var-run"), volume("work")]
+    );
+
+    // What prepared the volumes is gone, having given the work directory
+    // to the runner's user. What the runner writes there, its engine reads.
+    assert!(!containers().contains(&format!("{runner}-docker-setup")));
+    assert_eq!(inside(&runner, &["stat", "-c", "%u", "/work"]), "1234");
+    inside(&runner, &["sh", "-c", "echo from the runner > /work/file"]);
+    assert_eq!(
+        inside(&engine_of(id), &["cat", "/work/file"]),
+        "from the runner"
+    );
+
+    // The engine's copy is as the runner's image has the directory, which
+    // is nobody's there, and root's in the engine's own image.
+    assert_eq!(inside(&runner, &["stat", "-c", "%U", "/home"]), "nobody");
+    assert_eq!(
+        inside(&engine_of(id), &["stat", "-c", "%u", "/home"]),
+        inside(&runner, &["stat", "-c", "%u", "/home"])
+    );
+
+    // The engine listens where the runner looks, for the runner's group.
+    let waiting = Instant::now();
+    while Command::new("docker")
+        .args(["exec", &runner, "test", "-S", "/var/run/docker.sock"])
+        .status()
+        .is_ok_and(|found| !found.success())
+    {
+        assert!(
+            waiting.elapsed() < Duration::from_secs(120),
+            "the engine never listened: {}",
+            docker(&["logs", "--tail", "20", &engine_of(id)])
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert_eq!(
+        inside(&runner, &["stat", "-c", "%g", "/var/run/docker.sock"]),
+        "4242"
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs a Docker engine; run with --include-ignored"]
+async fn stops_starts_and_removes_a_runner_together_with_its_engine() {
+    let runtime = runtime();
+    let (definition, spec) = with_own_engine("lives-and-dies-together");
+    let id = definition.id();
+    let _removed = RemovedWithEngine(id);
+    runtime
+        .ensure_image(&ImageReference::new(IMAGE).unwrap())
+        .await
+        .unwrap();
+    runtime.launch(&definition, &spec).await.unwrap();
+    let runner = format!("git-runner-swarm-{id}");
+    let state = |container: &str| docker(&["inspect", "--format", "{{.State.Status}}", container]);
+    // The volume the engine keeps its own images and containers in.
+    let engines_own = docker(&[
+        "inspect",
+        "--format",
+        r#"{{range .Mounts}}{{if eq .Destination "/var/lib/docker"}}{{.Name}}{{end}}{{end}}"#,
+        &engine_of(id),
+    ]);
+    assert!(!engines_own.is_empty());
+
+    runtime.stop(id).await.unwrap();
+    runtime.stop(id).await.unwrap();
+
+    assert_eq!(state(&runner), "exited");
+    assert_eq!(state(&engine_of(id)), "exited");
+
+    runtime.start(id).await.unwrap();
+    runtime.start(id).await.unwrap();
+
+    assert_eq!(state(&engine_of(id)), "running");
+    assert_eq!(status(&runtime, id).await, RunnerStatus::Running);
+    // In the network of its engine as it now runs, not as it last ran.
+    assert!(
+        inside(&runner, &["ls", "/sys/class/net"])
+            .lines()
+            .any(|interface| interface == "eth0")
+    );
+
+    runtime.remove(id).await.unwrap();
+
+    assert_eq!(runtime.find(id).await.unwrap(), None);
+    assert!(!anything_left_of(id), "something of the runner is left");
+    assert!(
+        !docker(&["volume", "ls", "--quiet"])
+            .lines()
+            .any(|volume| volume == engines_own),
+        "the engine's own volume is left"
+    );
+    assert!(matches!(
+        runtime.remove(id).await,
+        Err(RuntimeError::NotFound(_))
+    ));
+}
+
+#[tokio::test]
+#[ignore = "needs a Docker engine; run with --include-ignored"]
+async fn stops_the_engine_of_a_runner_stopped_while_it_is_being_restarted() {
+    let runtime = runtime();
+    let (definition, mut spec) = with_own_engine("unregistered-with-an-engine");
+    let id = definition.id();
+    let _removed = RemovedWithEngine(id);
+    runtime
+        .ensure_image(&ImageReference::new(IMAGE).unwrap())
+        .await
+        .unwrap();
+    // What a runner that cannot register does, which the panel stops
+    // rather than have restarted for ever: its engine is not to be left
+    // running without it.
+    spec.command = vec![
+        "sh".to_owned(),
+        "-c".to_owned(),
+        format!("exit {}", Runner::UNREGISTERED_EXIT_CODE),
+    ];
+    runtime.launch(&definition, &spec).await.unwrap();
+    let waiting = Instant::now();
+    while status(&runtime, id).await != RunnerStatus::Restarting {
+        assert!(
+            waiting.elapsed() < Duration::from_secs(30),
+            "the engine never restarted it"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    runtime.stop(id).await.unwrap();
+
+    let stopped = runtime.find(id).await.unwrap().unwrap();
+    assert_eq!(stopped.status(), RunnerStatus::Exited);
+    assert!(stopped.could_not_register());
+    assert_eq!(
+        docker(&["inspect", "--format", "{{.State.Status}}", &engine_of(id)]),
+        "exited"
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs a Docker engine; run with --include-ignored"]
+async fn removes_what_a_removal_that_failed_half_way_left_of_an_engine() {
+    let runtime = runtime();
+    let (definition, spec) = with_own_engine("half-removed");
+    let id = definition.id();
+    let _removed = RemovedWithEngine(id);
+    runtime
+        .ensure_image(&ImageReference::new(IMAGE).unwrap())
+        .await
+        .unwrap();
+    runtime.launch(&definition, &spec).await.unwrap();
+    // The runner's container gone, and its engine and their volumes not.
+    docker(&["rm", "--force", &format!("git-runner-swarm-{id}")]);
+
+    runtime.remove(id).await.unwrap();
+
+    assert!(!anything_left_of(id), "something of the runner is left");
+}
+
+/// That giving a runner an engine of its own is what failed.
+fn assert_no_engine_of_its_own(error: RuntimeError) {
+    let RuntimeError::Failed(message) = error else {
+        panic!("not a failure to launch: {error:?}");
+    };
+    assert!(
+        message.starts_with("could not give the runner a Docker of its own: "),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs a Docker engine; run with --include-ignored"]
+async fn leaves_nothing_of_a_runner_given_an_engine_whose_launch_fails() {
+    let (definition, spec) = with_own_engine("never-launched");
+    let id = definition.id();
+    let _removed = RemovedWithEngine(id);
+    runtime()
+        .ensure_image(&ImageReference::new(IMAGE).unwrap())
+        .await
+        .unwrap();
+
+    // A runner's image the engine does not have fails first of all, once
+    // the volumes are made: there is nothing to prepare them from.
+    let mut imageless = spec.clone();
+    imageless.image = ImageReference::new("git-runner-swarm-no-such-runner:never").unwrap();
+    let unprepared = runtime().launch(&definition, &imageless).await.unwrap_err();
+
+    assert_no_engine_of_its_own(unprepared);
+    assert!(!anything_left_of(id), "something of the runner is left");
+
+    // An engine's image that holds no engine fails last of all, once the
+    // volumes are prepared and both containers made: it cannot start.
+    let engineless = runtime()
+        .with_engine_image(ImageReference::new(IMAGE).unwrap())
+        .launch(&definition, &spec)
+        .await
+        .unwrap_err();
+
+    assert_no_engine_of_its_own(engineless);
+    assert_eq!(runtime().find(id).await.unwrap(), None);
+    assert!(!anything_left_of(id), "something of the runner is left");
+}
+
+#[tokio::test]
+#[ignore = "needs a Docker engine; run with --include-ignored"]
+async fn makes_nothing_for_a_runner_it_cannot_give_an_engine_of_its_own() {
+    let (definition, spec) = with_own_engine("no-engine");
+    let id = definition.id();
+    let _removed = RemovedWithEngine(id);
+    runtime()
+        .ensure_image(&ImageReference::new(IMAGE).unwrap())
+        .await
+        .unwrap();
+
+    // The engine's image cannot be pulled.
+    let missing =
+        ImageReference::new("ghcr.io/otsobide/git-runner-swarm-no-such-engine:never").unwrap();
+    let unpulled = runtime()
+        .with_engine_image(missing.clone())
+        .launch(&definition, &spec)
+        .await
+        .unwrap_err();
+    // The runner's image does not say what its runners would share with
+    // an engine.
+    let silent = runtime()
+        .launch(&definition, &sleeping())
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(&unpulled, RuntimeError::ImageUnavailable { image, .. } if *image == missing),
+        "{unpulled:?}"
+    );
+    assert_no_engine_of_its_own(silent);
+    assert_eq!(runtime().find(id).await.unwrap(), None);
+    assert!(!anything_left_of(id), "something of the runner is left");
 }
 
 #[tokio::test]

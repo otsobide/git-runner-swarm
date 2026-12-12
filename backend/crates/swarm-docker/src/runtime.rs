@@ -11,12 +11,12 @@ use bollard::models::{
 };
 use bollard::query_parameters::{
     CreateContainerOptions, CreateImageOptions, InspectContainerOptions, ListContainersOptions,
-    LogsOptionsBuilder, RemoveContainerOptions, StartContainerOptions, StopContainerOptions,
-    WaitContainerOptions,
+    ListVolumesOptions, LogsOptionsBuilder, RemoveContainerOptions, RemoveVolumeOptions,
+    StartContainerOptions, StopContainerOptions, WaitContainerOptions,
 };
 use futures_util::StreamExt;
 use futures_util::future::join_all;
-use swarm_application::ports::{LaunchSpec, RestartPolicy, RunnerRuntime, RuntimeError};
+use swarm_application::ports::{LaunchSpec, OwnEngine, RestartPolicy, RunnerRuntime, RuntimeError};
 use swarm_domain::{
     ImageReference, LogLine, LogStream, LogTail, Runner, RunnerDefinition, RunnerId, RunnerStatus,
 };
@@ -24,6 +24,7 @@ use swarm_domain::{
 use crate::engine_socket::EngineSocket;
 use crate::gpu_devices::GpuDevices;
 use crate::labels;
+use crate::own_engine;
 
 /// What every runner's container is named, before its runner's id.
 const CONTAINER_PREFIX: &str = "git-runner-swarm-";
@@ -39,6 +40,8 @@ pub struct DockerRuntime {
     stop_timeout: i32,
     engine_socket: EngineSocket,
     gpus: GpuDevices,
+    /// The image the engines of runners' own run.
+    engine_image: ImageReference,
 }
 
 impl DockerRuntime {
@@ -46,6 +49,10 @@ impl DockerRuntime {
     /// seconds: time for the runner to cancel a job it runs and tell its
     /// forge it is going offline.
     pub const DEFAULT_STOP_TIMEOUT: i32 = 30;
+
+    /// The image the engine of a runner's own runs, unless told: Docker's
+    /// own image of its engine in a container, of one major version.
+    pub const DEFAULT_ENGINE_IMAGE: &'static str = own_engine::DEFAULT_IMAGE;
 
     /// Connects to the engine the way the Docker CLI does: at `DOCKER_HOST`
     /// if it is set, at the local socket otherwise. Nothing is sent until
@@ -67,6 +74,7 @@ impl DockerRuntime {
             stop_timeout: Self::DEFAULT_STOP_TIMEOUT,
             engine_socket: EngineSocket::default(),
             gpus: GpuDevices::default(),
+            engine_image: own_engine::default_image(),
         }
     }
 
@@ -91,6 +99,15 @@ impl DockerRuntime {
     #[must_use]
     pub fn with_gpus(mut self, gpus: GpuDevices) -> Self {
         self.gpus = gpus;
+        self
+    }
+
+    /// The runtime, running the engines of the runners given one of their
+    /// own from `image`: Docker's own image of its engine in a container,
+    /// or one that is started the same way.
+    #[must_use]
+    pub fn with_engine_image(mut self, image: ImageReference) -> Self {
+        self.engine_image = image;
         self
     }
 
@@ -227,6 +244,229 @@ impl DockerRuntime {
         }
         Ok(lines)
     }
+
+    /// Makes the engine of `runner`'s own, short of starting it: pulls
+    /// its image if the engine lacks it, makes the volumes it shares with
+    /// the runner as `shares` says, prepares them, and creates its
+    /// container. What a failure leaves is the caller's to remove.
+    async fn create_own_engine(
+        &self,
+        runner: &RunnerDefinition,
+        spec: &LaunchSpec,
+        shares: &OwnEngine,
+    ) -> Result<(), RuntimeError> {
+        let id = runner.id();
+        self.ensure_image(&self.engine_image).await?;
+        for volume in own_engine::volumes(id, shares) {
+            self.docker
+                .create_volume(volume)
+                .await
+                .map_err(own_engine_error)?;
+        }
+        self.prepare_engine_volumes(id, &spec.image, shares).await?;
+        let options = CreateContainerOptions {
+            name: Some(own_engine::container_name(id)),
+            ..CreateContainerOptions::default()
+        };
+        let body = own_engine::engine_body(
+            id,
+            &self.engine_image,
+            shares,
+            spec.restart,
+            runner.limits(),
+        );
+        self.docker
+            .create_container(Some(options), body)
+            .await
+            .map_err(own_engine_error)?;
+        Ok(())
+    }
+
+    /// Prepares the volumes a runner shares with the engine of its own,
+    /// with a container of the runner's own `image`: creating it has
+    /// Docker fill the volumes with what the image has at their paths,
+    /// and running it gives the shared directories to the runner's user,
+    /// whom a new volume is not owned by. It is removed whatever it did.
+    async fn prepare_engine_volumes(
+        &self,
+        id: RunnerId,
+        image: &ImageReference,
+        shares: &OwnEngine,
+    ) -> Result<(), RuntimeError> {
+        let name = own_engine::setup_name(id);
+        let options = CreateContainerOptions {
+            name: Some(name.clone()),
+            ..CreateContainerOptions::default()
+        };
+        self.docker
+            .create_container(Some(options), own_engine::setup_body(id, image, shares))
+            .await
+            .map_err(own_engine_error)?;
+
+        let prepared = if shares.shared.is_empty() {
+            Ok(())
+        } else {
+            self.run_engine_setup(&name).await
+        };
+
+        let remove = RemoveContainerOptions {
+            force: true,
+            ..RemoveContainerOptions::default()
+        };
+        if let Err(cleanup) = self.docker.remove_container(&name, Some(remove)).await {
+            tracing::warn!(
+                container = name,
+                "could not remove what prepared the volumes of a runner's own engine: {cleanup}"
+            );
+        }
+        prepared
+    }
+
+    /// Runs the container `name`, which gives a runner's user the
+    /// directories it shares with its engine, to its end.
+    async fn run_engine_setup(&self, name: &str) -> Result<(), RuntimeError> {
+        self.docker
+            .start_container(name, None::<StartContainerOptions>)
+            .await
+            .map_err(own_engine_error)?;
+        let exited = self
+            .docker
+            .wait_container(name, None::<WaitContainerOptions>)
+            .next()
+            .await;
+        match exited {
+            Some(Ok(_)) => Ok(()),
+            Some(Err(DockerError::DockerContainerWaitError { code, .. })) => {
+                let output = self.logged(name, "all").await.map_err(engine_error)?;
+                let said: Vec<&str> = output
+                    .iter()
+                    .filter(|line| line.stream() == LogStream::Err)
+                    .map(LogLine::text)
+                    .collect();
+                Err(RuntimeError::Failed(format!(
+                    "{OWN_ENGINE_FAILED}: giving the runner's user its work directories exited with {code}: {}",
+                    said.join("; ")
+                )))
+            }
+            Some(Err(error)) => Err(own_engine_error(error)),
+            None => Err(RuntimeError::Failed(format!(
+                "{OWN_ENGINE_FAILED}: the engine did not say how preparing its volumes ended"
+            ))),
+        }
+    }
+
+    /// Starts the engine of the runner `id`'s own, if it has one. A
+    /// runner without one has nothing to start, which is not a failure.
+    async fn start_own_engine(&self, id: RunnerId) -> Result<(), RuntimeError> {
+        let started = self
+            .docker
+            .start_container(
+                &own_engine::container_name(id),
+                None::<StartContainerOptions>,
+            )
+            .await;
+        match started {
+            Err(error) if !matches!(status_of(&error), Some(304 | 404)) => {
+                Err(own_engine_error(error))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Stops the engine of the runner `id`'s own, if it has one, giving
+    /// it the time a runner is given: an engine stops the containers it
+    /// runs before it stops itself.
+    async fn stop_own_engine(&self, id: RunnerId) -> Result<(), RuntimeError> {
+        let options = StopContainerOptions {
+            t: Some(self.stop_timeout),
+            signal: None,
+        };
+        let stopped = self
+            .docker
+            .stop_container(&own_engine::container_name(id), Some(options))
+            .await;
+        match stopped {
+            Err(error) if !matches!(status_of(&error), Some(304 | 404)) => Err(engine_error(error)),
+            _ => Ok(()),
+        }
+    }
+
+    /// Removes what makes up the engine of the runner `id`'s own: its
+    /// container, with every image, container and volume the runner's
+    /// jobs left in it; the container that prepares its volumes, had it
+    /// been left behind; and the volumes it shared with the runner, whose
+    /// container must be gone by now. Answers whether there was anything
+    /// to remove: a runner given no engine of its own has none of it.
+    async fn discard_own_engine(&self, id: RunnerId) -> Result<bool, RuntimeError> {
+        let mut found = false;
+        for container in [own_engine::container_name(id), own_engine::setup_name(id)] {
+            let options = RemoveContainerOptions {
+                force: true,
+                v: true,
+                ..RemoveContainerOptions::default()
+            };
+            match self
+                .docker
+                .remove_container(&container, Some(options))
+                .await
+            {
+                Ok(()) => found = true,
+                Err(error) if status_of(&error) == Some(404) => {}
+                Err(error) => return Err(engine_error(error)),
+            }
+        }
+        let options = ListVolumesOptions {
+            filters: Some(HashMap::from([(
+                "label".to_owned(),
+                vec![format!("{}={id}", labels::ENGINE_OF)],
+            )])),
+        };
+        let volumes = self
+            .docker
+            .list_volumes(Some(options))
+            .await
+            .map_err(engine_error)?
+            .volumes
+            .unwrap_or_default();
+        for volume in volumes {
+            match self
+                .docker
+                .remove_volume(&volume.name, None::<RemoveVolumeOptions>)
+                .await
+            {
+                Ok(()) => found = true,
+                Err(error) if status_of(&error) == Some(404) => {}
+                Err(error) => return Err(engine_error(error)),
+            }
+        }
+        Ok(found)
+    }
+
+    /// Removes what a launch that failed left of a runner: its container,
+    /// if it was made, and the engine of its own. Nothing could remove
+    /// them later: a runner that was never launched is not listed.
+    async fn abandon_launch(&self, id: RunnerId) {
+        let name = container_name(id);
+        let remove = RemoveContainerOptions {
+            force: true,
+            ..RemoveContainerOptions::default()
+        };
+        match self.docker.remove_container(&name, Some(remove)).await {
+            Err(cleanup) if status_of(&cleanup) != Some(404) => {
+                tracing::warn!(
+                    container = name,
+                    "could not remove a runner that failed to launch: {cleanup}"
+                );
+            }
+            _ => {}
+        }
+        if let Err(cleanup) = self.discard_own_engine(id).await {
+            tracing::warn!(
+                runner = %id,
+                "could not remove the engine of a runner that failed to launch: {cleanup}"
+            );
+        }
+    }
 }
 
 #[async_trait]
@@ -265,41 +505,55 @@ impl RunnerRuntime for DockerRuntime {
         spec: &LaunchSpec,
     ) -> Result<Runner, RuntimeError> {
         let id = runner.id();
+        let own = own_engine_of(runner, spec)?;
         let gpu_groups = if runner.gpu_access().is_host() {
             self.gpu_groups(id, &spec.image).await?
         } else {
             BTreeSet::new()
         };
+        if let Some(shares) = own
+            && let Err(error) = self.create_own_engine(runner, spec, shares).await
+        {
+            self.abandon_launch(id).await;
+            return Err(error);
+        }
         let name = container_name(id);
         let options = CreateContainerOptions {
             name: Some(name.clone()),
             ..CreateContainerOptions::default()
         };
-        self.docker
+        if let Err(error) = self
+            .docker
             .create_container(
                 Some(options),
                 container_body(runner, spec, &self.engine_socket, &self.gpus, &gpu_groups),
             )
             .await
-            .map_err(engine_error)?;
-
-        if let Err(error) = self
-            .docker
-            .start_container(&name, None::<StartContainerOptions>)
-            .await
         {
-            // A runner that never started is not left behind half-made.
-            let remove = RemoveContainerOptions {
-                force: true,
-                ..RemoveContainerOptions::default()
-            };
-            if let Err(cleanup) = self.docker.remove_container(&name, Some(remove)).await {
-                tracing::warn!(
-                    container = name,
-                    "could not remove a runner that failed to start: {cleanup}"
-                );
+            if own.is_some() {
+                self.abandon_launch(id).await;
             }
             return Err(engine_error(error));
+        }
+
+        // The engine of its own first: the runner joins the engine's
+        // network, and cannot start without it.
+        let started = match own {
+            Some(_) => self.start_own_engine(id).await,
+            None => Ok(()),
+        };
+        let started = match started {
+            Ok(()) => self
+                .docker
+                .start_container(&name, None::<StartContainerOptions>)
+                .await
+                .map_err(engine_error),
+            failed => failed,
+        };
+        if let Err(error) = started {
+            // A runner that never started is not left behind half-made.
+            self.abandon_launch(id).await;
+            return Err(error);
         }
 
         self.inspect(&name).await?.ok_or(RuntimeError::NotFound(id))
@@ -338,6 +592,9 @@ impl RunnerRuntime for DockerRuntime {
     }
 
     async fn start(&self, id: RunnerId) -> Result<(), RuntimeError> {
+        // The engine of its own first, if it has one: the runner joins
+        // the engine's network, and cannot start without it.
+        self.start_own_engine(id).await?;
         let started = self
             .docker
             .start_container(&container_name(id), None::<StartContainerOptions>)
@@ -354,7 +611,10 @@ impl RunnerRuntime for DockerRuntime {
             .docker
             .stop_container(&container_name(id), Some(options))
             .await;
-        unless_already_done(id, stopped)
+        unless_already_done(id, stopped)?;
+        // The engine of its own last, if it has one: nothing is left to
+        // use it, and it is not left running without its runner.
+        self.stop_own_engine(id).await
     }
 
     async fn remove(&self, id: RunnerId) -> Result<(), RuntimeError> {
@@ -363,10 +623,22 @@ impl RunnerRuntime for DockerRuntime {
             v: true,
             ..RemoveContainerOptions::default()
         };
-        self.docker
+        let removed = self
+            .docker
             .remove_container(&container_name(id), Some(options))
             .await
-            .map_err(|error| runner_error(id, error))
+            .map_err(|error| runner_error(id, error));
+        if let Err(RuntimeError::Unreachable(_) | RuntimeError::Failed(_)) = removed {
+            return removed;
+        }
+        // The engine of its own goes with it, and the volumes the two
+        // shared. They are looked for even once the runner's container is
+        // gone, so that a removal that failed half-way can be asked again.
+        let anything_left = self.discard_own_engine(id).await?;
+        match removed {
+            Err(RuntimeError::NotFound(_)) if anything_left => Ok(()),
+            removed => removed,
+        }
     }
 
     /// The container's latest lines, from both its outputs, in the order
@@ -407,6 +679,11 @@ pub(crate) fn container_name(id: RunnerId) -> String {
 /// engine, and the `gpus` (and their groups, `gpu_groups`) only if it asks
 /// for the host's GPUs. Docker's own init runs as PID 1, to reap what jobs
 /// leave behind and pass signals on to the runner.
+///
+/// Only if the definition asks for an engine of the runner's own is the
+/// container put in that engine's network, given the volumes the spec
+/// says the two share, and its user made a member of the group of the
+/// engine's socket.
 fn container_body(
     runner: &RunnerDefinition,
     spec: &LaunchSpec,
@@ -417,11 +694,16 @@ fn container_body(
     let limits = runner.limits();
     let engine = runner.engine_access().is_host();
     let gpu = runner.gpu_access().is_host();
+    let own = spec
+        .own_engine
+        .as_ref()
+        .filter(|_| runner.engine_access().is_own());
     let groups: BTreeSet<u32> = socket
         .group()
         .filter(|_| engine)
         .into_iter()
         .chain(gpu_groups.iter().copied().filter(|_| gpu))
+        .chain(own.map(|shares| shares.group))
         .collect();
     let mut env: Vec<String> = spec
         .environment
@@ -458,10 +740,30 @@ fn container_body(
             device_requests: Some(gpus.requests()).filter(|requests| gpu && !requests.is_empty()),
             group_add: (!groups.is_empty())
                 .then(|| groups.iter().map(ToString::to_string).collect()),
+            network_mode: own.map(|_| own_engine::runner_network(runner.id())),
+            mounts: own.map(|shares| own_engine::runner_mounts(runner.id(), shares)),
             ..HostConfig::default()
         }),
         ..ContainerCreateBody::default()
     }
+}
+
+/// What the engine of `runner`'s own shares with it, as its image says,
+/// if the runner is given one. A runner given one whose image does not
+/// say cannot be launched.
+fn own_engine_of<'a>(
+    runner: &RunnerDefinition,
+    spec: &'a LaunchSpec,
+) -> Result<Option<&'a OwnEngine>, RuntimeError> {
+    if !runner.engine_access().is_own() {
+        return Ok(None);
+    }
+    spec.own_engine.as_ref().map(Some).ok_or_else(|| {
+        RuntimeError::Failed(format!(
+            "{OWN_ENGINE_FAILED}: its image, {}, does not say what the two would share",
+            spec.image
+        ))
+    })
 }
 
 /// The container that lists the groups owning the GPUs' device files: a
@@ -575,6 +877,21 @@ fn engine_error(error: DockerError) -> RuntimeError {
         | DockerError::HyperResponseError { .. }
         | DockerError::RequestTimeoutError => RuntimeError::Unreachable(error.to_string()),
         other => RuntimeError::Failed(other.to_string()),
+    }
+}
+
+/// How a failure to give a runner an engine of its own begins, in the
+/// words the panel uses for one.
+const OWN_ENGINE_FAILED: &str = "could not give the runner a Docker of its own";
+
+/// A failure of the engine while it gives a runner an engine of its own,
+/// saying that this is what failed. An engine out of reach is still that.
+fn own_engine_error(error: DockerError) -> RuntimeError {
+    match engine_error(error) {
+        RuntimeError::Failed(reason) => {
+            RuntimeError::Failed(format!("{OWN_ENGINE_FAILED}: {reason}"))
+        }
+        other => other,
     }
 }
 
@@ -776,6 +1093,106 @@ mod tests {
 
         assert_eq!(host.binds, None);
         assert_eq!(host.group_add, None);
+    }
+
+    /// What a runner of GitHub's image shares with an engine of its own.
+    fn shares() -> OwnEngine {
+        OwnEngine {
+            shared: vec!["/home/runner/_work".to_owned()],
+            copied: vec!["/home/runner/externals".to_owned()],
+            socket: "/var/run/docker.sock".to_owned(),
+            group: 123,
+            user: 1001,
+        }
+    }
+
+    #[test]
+    fn puts_a_runner_given_an_engine_of_its_own_in_its_network_with_what_they_share() {
+        let definition = definition().with_engine_access(EngineAccess::Own);
+        let mut spec = spec(RestartPolicy::Never);
+        spec.own_engine = Some(shares());
+
+        let host = body(&definition, &spec, &EngineSocket::default())
+            .host_config
+            .unwrap();
+
+        assert_eq!(
+            host.network_mode,
+            Some(format!(
+                "container:git-runner-swarm-{}-docker",
+                definition.id()
+            ))
+        );
+        assert_eq!(
+            host.mounts,
+            Some(own_engine::runner_mounts(definition.id(), &shares()))
+        );
+        let mounted: Vec<String> = host
+            .mounts
+            .unwrap()
+            .into_iter()
+            .filter_map(|mount| mount.target)
+            .collect();
+        assert_eq!(mounted, ["/var/run", "/home/runner/_work"]);
+        assert_eq!(host.group_add, Some(vec!["123".to_owned()]));
+        // Its own engine, and nothing of the host's.
+        assert_eq!(host.binds, None);
+        assert_eq!(host.privileged, None);
+    }
+
+    #[test]
+    fn gives_a_runner_that_does_not_ask_for_one_nothing_of_an_engine_of_its_own() {
+        let mut spec = spec(RestartPolicy::Never);
+        spec.own_engine = Some(shares());
+
+        for access in [EngineAccess::Isolated, EngineAccess::Host] {
+            let definition = definition().with_engine_access(access);
+
+            let host = body(&definition, &spec, &EngineSocket::default())
+                .host_config
+                .unwrap();
+
+            assert_eq!(host.network_mode, None, "{access}");
+            assert_eq!(host.mounts, None, "{access}");
+            assert_eq!(host.group_add, None, "{access}");
+        }
+    }
+
+    #[test]
+    fn asks_an_image_what_an_engine_of_its_own_shares_only_for_a_runner_given_one() {
+        let mut saying = spec(RestartPolicy::Never);
+        saying.own_engine = Some(shares());
+        let silent = spec(RestartPolicy::Never);
+        let given = definition().with_engine_access(EngineAccess::Own);
+
+        assert_eq!(own_engine_of(&given, &saying).unwrap(), Some(&shares()));
+        assert_eq!(own_engine_of(&definition(), &saying).unwrap(), None);
+        assert_eq!(own_engine_of(&definition(), &silent).unwrap(), None);
+        let error = own_engine_of(&given, &silent).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "the container engine failed: could not give the runner a Docker of its own: its \
+             image, ghcr.io/actions/actions-runner:latest, does not say what the two would share"
+        );
+    }
+
+    #[test]
+    fn says_that_giving_a_runner_an_engine_of_its_own_is_what_failed() {
+        let refused = DockerError::DockerResponseServerError {
+            status_code: 500,
+            message: "no space left on device".to_owned(),
+        };
+        let out_of_reach = DockerError::SocketNotFoundError("/var/run/docker.sock".to_owned());
+
+        assert!(matches!(
+            own_engine_error(refused),
+            RuntimeError::Failed(message)
+                if message == "could not give the runner a Docker of its own: no space left on device"
+        ));
+        assert!(matches!(
+            own_engine_error(out_of_reach),
+            RuntimeError::Unreachable(_)
+        ));
     }
 
     #[test]

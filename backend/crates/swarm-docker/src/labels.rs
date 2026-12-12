@@ -36,6 +36,13 @@ const ENGINE: &str = "git-runner-swarm.engine";
 /// none when missing.
 const GPU: &str = "git-runner-swarm.gpu";
 
+/// What makes up the engine of a runner's own carries this label, set to
+/// the runner's id: the engine's container, the container that prepares
+/// its volumes, and the volumes. It is what they are found again by, to
+/// be removed with their runner. None of them carries [`MANAGED`]: none
+/// is a runner.
+pub(crate) const ENGINE_OF: &str = "git-runner-swarm.engine-of";
+
 /// Why a container's labels could not be read back into a runner's
 /// definition.
 #[derive(Debug, Error)]
@@ -78,6 +85,11 @@ pub(crate) fn encode(runner: &RunnerDefinition) -> HashMap<String, String> {
         labels.insert(GPU.to_owned(), runner.gpu_access().to_string());
     }
     labels
+}
+
+/// The labels of a part of the engine of the runner `id`'s own.
+pub(crate) fn engine_of(id: RunnerId) -> HashMap<String, String> {
+    HashMap::from([(ENGINE_OF.to_owned(), id.to_string())])
 }
 
 /// The definition a runner's container carries in its labels.

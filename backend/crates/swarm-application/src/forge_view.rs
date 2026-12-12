@@ -1,7 +1,7 @@
 //! What a runner's forge says of it, and how long the panel takes the
 //! forge's word for current before it asks again.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -205,6 +205,23 @@ impl ForgeViews {
             .lock()
             .expect("nothing panics holding the lock")
             .insert(key(forge, scope), now);
+    }
+
+    /// Forgets what was said of every scope none of `runners` serves, so
+    /// what is remembered does not outgrow the runners there are.
+    pub(crate) fn forget_all_but(&self, runners: &[Runner]) {
+        let served: HashSet<ScopeKey> = runners
+            .iter()
+            .map(|runner| key(runner.definition().forge(), runner.definition().scope()))
+            .collect();
+        self.changed
+            .lock()
+            .expect("nothing panics holding the lock")
+            .retain(|key, _| served.contains(key));
+        // Left for the next time if forges are being asked just now.
+        if let Some(mut answers) = self.answers.try_lock() {
+            answers.retain(|key, _| served.contains(key));
+        }
     }
 
     /// Whether what a forge said of a scope can still be taken for how
@@ -417,5 +434,20 @@ mod tests {
 
         assert_eq!(views.keys().copied().collect::<Vec<_>>(), [runners[0].id()]);
         assert_eq!(account.listings_asked_for().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn forgets_what_was_said_of_scopes_no_runner_serves_any_more() {
+        let account = FakeAccount::default();
+        let views = ForgeViews::default();
+        let runners = [a_runner(REPOSITORY, "builder"), a_runner(OWNER, "shared")];
+        let asked = Instant::now();
+        views_of(&views, &account, &runners, asked).await;
+
+        views.forget_all_but(&runners[..1]);
+        views_of(&views, &account, &runners, asked + SECOND).await;
+
+        assert_eq!(times_asked_about(&account, &runners[0]), 1);
+        assert_eq!(times_asked_about(&account, &runners[1]), 2);
     }
 }

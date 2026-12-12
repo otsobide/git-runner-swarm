@@ -58,6 +58,7 @@ impl ApiError {
                     ForgeError::Refused { .. } | ForgeError::Unreachable(_) | ForgeError::Failed(_),
                 ) => StatusCode::BAD_GATEWAY,
                 RunnerError::TokenNeeded { .. }
+                | RunnerError::ReplacementNeedsAccount { .. }
                 | RunnerError::Forge(ForgeError::ScopeNotFound { .. }) => {
                     StatusCode::UNPROCESSABLE_ENTITY
                 }
@@ -76,6 +77,7 @@ impl ApiError {
             ApiError::Runner(RunnerError::NoImageForForge(_)) => Some("forge"),
             ApiError::Runner(RunnerError::TokenNeeded { .. }) => Some("registration token"),
             ApiError::Runner(RunnerError::Forge(ForgeError::ScopeNotFound { .. })) => Some("URL"),
+            ApiError::Runner(RunnerError::ReplacementNeedsAccount { .. }) => Some("replacement"),
             _ => None,
         }
     }

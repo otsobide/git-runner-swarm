@@ -1,5 +1,7 @@
 mod forge_views;
+mod reconcile;
 
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Instant;
@@ -28,6 +30,10 @@ pub struct RunnerService {
     accounts: Vec<Arc<dyn ForgeAccount>>,
     /// What the forges last said of the runners, kept for a short while.
     views: ForgeViews,
+    /// Why each finished runner that could not be replaced could not, the
+    /// last time it was tried, so the log says so once and not at every
+    /// try.
+    unreplaced: std::sync::Mutex<HashMap<RunnerId, String>>,
 }
 
 /// What a runner is to be created as, and the token it registers with,
@@ -96,6 +102,11 @@ pub enum RunnerError {
 
     #[error(transparent)]
     Forge(#[from] ForgeError),
+
+    #[error(
+        "a runner is replaced with a token asked of its forge, and the panel has no account on {forge} at {address} to ask for one"
+    )]
+    ReplacementNeedsAccount { forge: Forge, address: ForgeAddress },
 }
 
 impl From<RuntimeError> for RunnerError {
@@ -123,6 +134,7 @@ impl RunnerService {
             creating: Mutex::new(()),
             accounts: Vec::new(),
             views: ForgeViews::default(),
+            unreplaced: std::sync::Mutex::default(),
         }
     }
 

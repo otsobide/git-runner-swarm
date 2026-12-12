@@ -113,12 +113,32 @@ impl FakeRuntime {
         }
     }
 
-    /// A runtime that does not answer when asked whether it is there.
+    /// A runtime that does not answer when asked whether it is there, nor
+    /// for its runners.
     pub(crate) fn unreachable() -> Self {
         Self {
             unreachable: true,
             ..Self::default()
         }
+    }
+
+    /// Holds `runner` as well, as if it had been launched.
+    pub(crate) fn hold(&self, runner: Runner) {
+        self.runners.lock().unwrap().push(runner);
+    }
+
+    /// Has a runner's container exit with `code`, as a runner does on its
+    /// own: done with its job, or failing.
+    pub(crate) fn exit(&self, id: RunnerId, code: i64) {
+        let mut runners = self.runners.lock().unwrap();
+        let runner = runners.iter_mut().find(|runner| runner.id() == id).unwrap();
+        *runner = Runner::new(
+            runner.definition().clone(),
+            runner.image().clone(),
+            RunnerStatus::Exited,
+            runner.created_at(),
+        )
+        .with_exit_code(code);
     }
 
     pub(crate) fn pulled(&self) -> Vec<ImageReference> {
@@ -211,6 +231,7 @@ impl RunnerRuntime for FakeRuntime {
     }
 
     async fn list(&self) -> Result<Vec<Runner>, RuntimeError> {
+        self.ping().await?;
         Ok(self.runners.lock().unwrap().clone())
     }
 

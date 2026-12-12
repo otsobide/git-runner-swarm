@@ -38,10 +38,46 @@ So:
   }
   ```
 
-  The proxy must cover every path, `/api` included.
+  The proxy must cover every path, `/api` included, and the panel must
+  be told the name it is reached by, or it refuses what the proxy hands
+  it (see [below](#the-names-the-panel-answers-to)):
+
+  ```yaml
+      environment:
+        GRS_ALLOWED_HOSTS: runners.example.com
+  ```
 
 - **Never publish its port on a public interface** without one of the
   two.
+
+## The names the panel answers to
+
+Keeping the panel on localhost keeps other machines out. It does not,
+alone, keep out a web page open in a browser on a machine that can
+reach the panel. A site can point a name of its own at `127.0.0.1` (DNS
+rebinding); to the browser, its page and the panel are then one site,
+and the page can ask the panel anything the panel's own page can:
+create a runner of the site's own repository, give it the host's
+Docker, and run what it likes on the host.
+
+So the panel answers a request only when:
+
+- it is **sent to** a name the panel is served as: `localhost`, a name
+  under it, any IP address, or a name listed in
+  [`GRS_ALLOWED_HOSTS`](configuration.md#grs_allowed_hosts). A page
+  that reached the panel through a name of its site's is refused,
+  since the request says that name (its `Host` header), and no site can
+  make `localhost` or an address mean anything else;
+- it **comes from** no page at all (a script, `curl`), or from a page
+  of the panel's own: one served as the name the request is sent to, as
+  `localhost`, or as a listed name. A request a page of another site
+  sends says that site (its `Origin` header), and is refused.
+
+Anything else is answered `403`, and logged by the panel as refused.
+
+This protects the people who can already reach the panel from the
+pages they visit. It is not a login: whoever can reach the panel's port
+can still use it, by its address.
 
 ## Registration tokens
 

@@ -8,6 +8,11 @@ Bodies are JSON (`Content-Type: application/json`). Unknown fields, in
 a body or a query, are refused rather than ignored, so a typo fails
 loudly.
 
+A request is answered only when it is sent to a name the panel is
+served as: `localhost`, an IP address, or a name listed in
+[`GRS_ALLOWED_HOSTS`](configuration.md#grs_allowed_hosts). A script
+using the panel's address, as the examples here do, needs nothing more.
+
 | Method and path                | What it does                                     | Success          |
 | ------------------------------ | ------------------------------------------------ | ---------------- |
 | `GET /api/health`              | Whether the panel is up, and reaches Docker.     | `200`            |
@@ -262,6 +267,7 @@ name`, `registration token`, `label`, `lifecycle`, `CPU limit`,
 | Status | When                                                                                        |
 | ------ | ------------------------------------------------------------------------------------------- |
 | `400`  | The body or the query is not what the endpoint takes: not JSON, or a missing or unknown field. |
+| `403`  | The request was sent to a name the panel is not served as, or by a page of another site.    |
 | `404`  | No runner has that id, or no endpoint has that path.                                        |
 | `409`  | Another runner already has that name for that URL.                                          |
 | `422`  | A value is invalid, or names an image that does not exist or serves another forge.         |
@@ -272,6 +278,7 @@ Some answers, as the server gives them:
 
 ```
 400  {"error": "Failed to deserialize the JSON body into the target type: colour: unknown field `colour`, expected one of `forge`, `url`, `name`, `token`, `labels`, `lifecycle`, `image` at line 1 column 63"}
+403  {"error": "this panel is not served as `runners.example.com`; to reach it by that name, list the name in GRS_ALLOWED_HOSTS"}
 404  {"error": "there is no runner 00000000-0000-4000-8000-000000000000"}
 409  {"error": "a runner named GPU-1 already serves https://github.com/lumen-labs/inference", "field": "runner name"}
 422  {"error": "invalid URL: it names no owner or repository", "field": "URL"}

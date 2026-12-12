@@ -55,10 +55,13 @@ Worth knowing about:
 - `swarm-docker/tests/docker_runtime.rs` runs the Docker runtime against
   the engine.
 - `swarm-http/tests/` drives the router with requests, against the
-  in-memory runtime.
+  in-memory runtime; `hosts.rs` there, with requests sent to names the
+  panel is not served as, and from pages of other sites.
 - `swarm-server/tests/server.rs` starts the binary as a process: that it
   reads its environment, refuses bad settings and an unreachable Docker,
-  stops cleanly on SIGTERM, and never logs a runner's token.
+  refuses what is sent to another name, checks a panel's health when
+  run as `healthcheck`, stops cleanly on SIGTERM, and never logs a
+  runner's token.
 
 ### The web panel
 

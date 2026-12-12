@@ -62,7 +62,8 @@ The runner registers with GitHub as its container starts, and shows as
 Whoever can reach the panel controls the host's Docker, which is root
 on the host, and the panel has no login yet. `compose.yaml` publishes it
 on localhost only: reach it through an SSH tunnel, or put it behind a
-proxy that authenticates. The jobs of a runner given the host's Docker
+proxy that authenticates, and tell the panel the name it is then
+reached by (`GRS_ALLOWED_HOSTS`). The jobs of a runner given the host's Docker
 are as much root on the host. See [security](docs/security.md), also
 for what self-hosted runners mean for public repositories.
 

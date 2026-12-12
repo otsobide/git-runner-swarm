@@ -445,6 +445,17 @@ Docker.
 container stopped. `docker compose ps` and `docker compose logs panel`
 say why.
 
+**The browser shows *this panel is not served as …* instead of the
+panel.** The panel is being reached by a name it was not told, behind a
+proxy for one: list the name in
+[`GRS_ALLOWED_HOSTS`](configuration.md#grs_allowed_hosts). By
+`localhost` or an IP address, it needs none.
+
+**`docker ps` shows the panel as *unhealthy*.** It serves, but cannot
+reach Docker: the socket is no longer the one it was given, or Docker
+does not answer. `docker inspect --format '{{json .State.Health}}'` on
+the panel's container says what its last checks found.
+
 **The panel exits at start, saying Docker cannot be reached.** The
 Docker socket is not mounted into its container, or `DOCKER_HOST`
 points somewhere Docker is not. Check the `volumes` of

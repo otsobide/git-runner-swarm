@@ -7,6 +7,7 @@ with the repository's `compose.yaml`.
 | Variable           | Default                                 | What it is                                                       |
 | ------------------ | --------------------------------------- | ---------------------------------------------------------------- |
 | `GRS_LISTEN`       | `0.0.0.0:8080`                          | The address and port the server listens on.                      |
+| `GRS_ALLOWED_HOSTS` | none                                   | The names the panel is reached by, besides `localhost` and IP addresses. |
 | `GRS_WEB_DIR`      | `/srv/web` in the image; none otherwise | The built web panel. Without one, the server is the API alone.   |
 | `GRS_RUNTIME`      | `docker`                                | `docker`, or `memory` to try the panel with nothing running.     |
 | `GRS_GITHUB_IMAGE` | `ghcr.io/actions/actions-runner:latest` | The image GitHub runners run.                                    |
@@ -55,6 +56,39 @@ The address inside the panel's container. Where the panel can be reached
 Publishing it on every interface (`"8080:8080"`) hands control of the
 host's Docker to anyone who can reach the port: see
 [security.md](security.md) first.
+
+## `GRS_ALLOWED_HOSTS`
+
+The names the panel is reached by, separated by commas, each a host's
+name alone, with no scheme, port or path: `runners.example.com`, or
+`runners.example.com,runners.lan`. None unless set.
+
+The panel answers only what is sent to a name it is served as. It needs
+telling none of these:
+
+- `localhost`, and any name under it (`panel.localhost`);
+- any IP address (`127.0.0.1`, `192.168.1.20`, `[::1]`).
+
+So a panel reached at <http://localhost:8080>, directly or through an
+SSH tunnel, needs nothing set. A panel reached by a name of its own,
+behind a proxy for one, needs that name here, or it refuses every
+request with `403` and says so:
+
+```json
+{"error": "this panel is not served as `runners.example.com`; to reach it by that name, list the name in GRS_ALLOWED_HOSTS"}
+```
+
+```yaml
+# compose.override.yaml
+services:
+  panel:
+    environment:
+      GRS_ALLOWED_HOSTS: runners.example.com
+```
+
+The same names are the pages the panel takes requests from: a request
+a page of any other site sends is refused too. Why the panel checks
+either is in [security.md](security.md#the-names-the-panel-answers-to).
 
 ## `GRS_WEB_DIR`
 

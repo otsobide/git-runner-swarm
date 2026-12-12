@@ -296,6 +296,14 @@ objects at the edge. Unknown fields in a body or a query are refused, and
 `ApiError` maps each failure to a status and a body naming the field at
 fault (see [api.md](api.md#errors)).
 
+Before any of it, a request is checked for the names it carries
+(`hosts.rs`): it is answered only when sent to a name the panel is
+served as (its `Host`), from no page or from a page of the panel's own
+(its `Origin`). That is what keeps a page of another site, open in the
+browser of someone who can reach the panel, from using the panel
+through a name of its own (see
+[security.md](security.md#the-names-the-panel-answers-to)).
+
 ### `swarm-server`: the composition root
 
 The binary, `git-runner-swarm`. The only code that knows every adapter.

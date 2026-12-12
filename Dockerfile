@@ -51,4 +51,8 @@ COPY --from=web /web/dist /srv/web
 ENV GRS_LISTEN=0.0.0.0:8080 \
     GRS_WEB_DIR=/srv/web
 EXPOSE 8080
+# The panel checks itself, there being nothing else in the image to check
+# it with: healthy while it serves and reaches Docker.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["/usr/local/bin/git-runner-swarm", "healthcheck"]
 ENTRYPOINT ["/usr/local/bin/git-runner-swarm"]

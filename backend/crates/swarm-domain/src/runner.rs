@@ -14,6 +14,13 @@ pub struct Runner {
 }
 
 impl Runner {
+    /// The code a runner's container exits with when the runner could not
+    /// register with its forge: `EX_CONFIG` of `sysexits.h`, which nothing
+    /// a runner runs exits with on its own. A runner image's command exits
+    /// with it for that and for nothing else, which is how such a runner
+    /// is told from one that failed at its work, whatever its image.
+    pub const UNREGISTERED_EXIT_CODE: i64 = 78;
+
     pub fn new(
         definition: RunnerDefinition,
         image: ImageReference,
@@ -57,6 +64,14 @@ impl Runner {
     /// when the runner failed, for one because it could not register.
     pub fn exit_code(&self) -> Option<i64> {
         self.exit_code
+    }
+
+    /// Whether the runner's container last exited because the runner
+    /// could not register with its forge: its token expired or is another
+    /// scope's, or the forge could not be reached. Starting it again will
+    /// not help unless what kept it from registering has changed.
+    pub fn could_not_register(&self) -> bool {
+        self.exit_code == Some(Self::UNREGISTERED_EXIT_CODE)
     }
 
     pub fn created_at(&self) -> SystemTime {
@@ -108,5 +123,29 @@ mod tests {
         .with_exit_code(1);
 
         assert_eq!(runner.exit_code(), Some(1));
+    }
+
+    #[test]
+    fn tells_a_runner_that_could_not_register_by_the_code_it_exited_with() {
+        let exited = |code| {
+            Runner::new(
+                definition(),
+                ImageReference::new("ghcr.io/actions/actions-runner:latest").unwrap(),
+                RunnerStatus::Exited,
+                SystemTime::UNIX_EPOCH,
+            )
+            .with_exit_code(code)
+        };
+        let running = Runner::new(
+            definition(),
+            ImageReference::new("ghcr.io/actions/actions-runner:latest").unwrap(),
+            RunnerStatus::Running,
+            SystemTime::UNIX_EPOCH,
+        );
+
+        assert!(exited(Runner::UNREGISTERED_EXIT_CODE).could_not_register());
+        assert!(!exited(1).could_not_register());
+        assert!(!exited(0).could_not_register());
+        assert!(!running.could_not_register());
     }
 }

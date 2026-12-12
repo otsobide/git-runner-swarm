@@ -208,11 +208,13 @@ Two rules live in the use cases, as no adapter could hold them:
   open or not: such a runner loops for a few seconds at most.
 - **A runner to be replaced is replaced once it has finished its
   job.** `reconcile` finds the runners whose definition says so and
-  whose container exited with 0, and for each, under the same lock
-  runners are created under: asks the forge for a token, launches
-  another of the same definition under a new id, then removes the
-  finished one. In that order, so a forge that issues no token costs no
-  runner: the finished one stays and is tried again. For as long as
+  whose container exited with 0, and for each: asks the forge for a
+  token, then, under the lock runners are created under and if the
+  runner is still there and still finished, launches another of the
+  same definition under a new id, and removes the finished one. In
+  that order, so a forge that issues no token costs no runner (the
+  finished one stays and is tried again), and one slow to answer keeps
+  no one from creating a runner meanwhile. For as long as
   both exist, two of the panel's runners go by one name in one scope,
   the one case they do; a finished runner found with a newer one of its
   name beside it (the panel stopped between the two steps) is only

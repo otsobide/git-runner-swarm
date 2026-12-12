@@ -54,6 +54,19 @@ impl Server {
     }
 
     fn request(&self, method: &str, path: &str, body: Option<&str>) -> (u16, String) {
+        self.request_to(&self.address, method, path, body)
+    }
+
+    /// Sends a request that says it is sent to `host`, whatever address
+    /// it is really sent to: what a browser does with a name that was
+    /// pointed at the panel.
+    fn request_to(
+        &self,
+        host: &str,
+        method: &str,
+        path: &str,
+        body: Option<&str>,
+    ) -> (u16, String) {
         let mut stream = TcpStream::connect(&self.address).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(10)))
@@ -61,9 +74,8 @@ impl Server {
         let body = body.unwrap_or("");
         write!(
             stream,
-            "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\
+            "{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\
              Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-            self.address,
             body.len()
         )
         .unwrap();
@@ -195,6 +207,29 @@ fn serves_the_web_panel_from_the_directory_it_is_told() {
     assert_eq!(status, 200);
     assert_eq!(body, "<title>git-runner-swarm</title>");
     assert_eq!(missing, 404);
+}
+
+#[test]
+fn refuses_what_is_sent_to_a_name_it_is_not_served_as() {
+    let server = Server::start(&[]);
+
+    let (status, body) = server.request_to("rebound.example:8080", "GET", "/api/runners", None);
+
+    assert_eq!(status, 403);
+    assert!(body.contains("not served as `rebound.example`"), "{body}");
+    assert!(server.logged("refused a request"));
+}
+
+#[test]
+fn answers_under_the_names_it_is_told_it_is_served_as() {
+    let server = Server::start(&[("GRS_ALLOWED_HOSTS", "runners.example.com")]);
+
+    let (named, _) = server.request_to("runners.example.com", "GET", "/api/runners", None);
+    let (other, _) = server.request_to("other.example.com", "GET", "/api/runners", None);
+
+    assert_eq!(named, 200);
+    assert_eq!(other, 403);
+    assert!(server.logged("names=runners.example.com"));
 }
 
 #[test]

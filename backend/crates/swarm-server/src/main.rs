@@ -113,9 +113,15 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let router = swarm_http::router(
         service,
         config.web_dir.as_deref(),
-        swarm_http::AllowedHosts::default(),
+        config.allowed_hosts.clone(),
     )
     .layer(TraceLayer::new_for_http());
+    if !config.allowed_hosts.is_empty() {
+        tracing::info!(
+            names = %config.allowed_hosts,
+            "the panel is served as these names, besides localhost and IP addresses"
+        );
+    }
 
     let listener = TcpListener::bind(config.listen).await?;
     tracing::info!(address = %listener.local_addr()?, "serving the panel");

@@ -128,18 +128,28 @@ impl FakeRuntime {
             .cloned()
     }
 
+    /// Puts a runner in `status`. One stopped between two starts keeps
+    /// the code it last exited with, as an engine's does.
     fn set_status(&self, id: RunnerId, status: RunnerStatus) -> Result<(), RuntimeError> {
         let mut runners = self.runners.lock().unwrap();
         let runner = runners
             .iter_mut()
             .find(|runner| runner.id() == id)
             .ok_or(RuntimeError::NotFound(id))?;
-        *runner = Runner::new(
+        let exited_with = match (runner.status(), status) {
+            (RunnerStatus::Restarting, RunnerStatus::Exited) => runner.exit_code(),
+            _ => None,
+        };
+        let updated = Runner::new(
             runner.definition().clone(),
             runner.image().clone(),
             status,
             runner.created_at(),
         );
+        *runner = match exited_with {
+            Some(code) => updated.with_exit_code(code),
+            None => updated,
+        };
         Ok(())
     }
 }

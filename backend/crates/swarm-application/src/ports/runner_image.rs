@@ -26,6 +26,13 @@ pub trait RunnerImage: Send + Sync {
     fn image(&self) -> &ImageReference;
 
     /// How to start a container that registers `runner` with `token`.
+    ///
+    /// When the runner cannot register, the container's command exits with
+    /// [`Runner::UNREGISTERED_EXIT_CODE`], and with it for nothing else:
+    /// the panel then stops the runner rather than have it restarted over
+    /// and over with a token its forge refused, and says why it stopped.
+    ///
+    /// [`Runner::UNREGISTERED_EXIT_CODE`]: swarm_domain::Runner::UNREGISTERED_EXIT_CODE
     fn launch_spec(&self, runner: &RunnerDefinition, token: &RegistrationToken) -> LaunchSpec;
 }
 

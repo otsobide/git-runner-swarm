@@ -4,8 +4,8 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::net::{TcpListener, TcpStream};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -118,6 +118,15 @@ fn command(variables: &[(&str, &str)]) -> Command {
     command
 }
 
+/// Runs `git-runner-swarm healthcheck` for a panel configured to listen on
+/// `address`, as a container's health check runs it.
+fn healthcheck(address: &str) -> Output {
+    command(&[("GRS_LISTEN", address)])
+        .arg("healthcheck")
+        .output()
+        .unwrap()
+}
+
 /// Runs a server that is expected not to start, and answers how it exited
 /// and what it logged.
 fn refused(variables: &[(&str, &str)]) -> (ExitStatus, String) {
@@ -186,6 +195,72 @@ fn serves_the_web_panel_from_the_directory_it_is_told() {
     assert_eq!(status, 200);
     assert_eq!(body, "<title>git-runner-swarm</title>");
     assert_eq!(missing, 404);
+}
+
+#[test]
+fn says_a_panel_that_serves_is_healthy() {
+    let server = Server::start(&[]);
+
+    let check = healthcheck(&server.address);
+
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+}
+
+#[test]
+fn says_a_panel_that_is_not_there_is_unhealthy() {
+    // A port nothing listens on: one the system gave out, and got back.
+    let address = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .to_string();
+
+    let check = healthcheck(&address);
+
+    assert_eq!(check.status.code(), Some(1));
+    let said = String::from_utf8_lossy(&check.stderr);
+    assert!(said.contains("cannot be asked"), "{said}");
+}
+
+#[test]
+fn says_a_panel_that_cannot_reach_docker_is_unhealthy() {
+    // What the panel answers then, from something that answers nothing
+    // else.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let answering = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut asked = [0; 1024];
+        let read = stream.read(&mut asked).unwrap();
+        stream
+            .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")
+            .unwrap();
+        String::from_utf8_lossy(&asked[..read]).into_owned()
+    });
+
+    let check = healthcheck(&address);
+
+    assert_eq!(check.status.code(), Some(1));
+    let said = String::from_utf8_lossy(&check.stderr);
+    assert!(said.contains("answered 503"), "{said}");
+    let asked = answering.join().unwrap();
+    assert!(asked.starts_with("GET /api/health HTTP/1.1\r\n"), "{asked}");
+}
+
+#[test]
+fn refuses_to_be_run_to_do_something_it_does_not_do() {
+    let output = command(&[]).arg("migrate").output().unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        said.contains("`migrate` is not something the panel does"),
+        "{said}"
+    );
 }
 
 #[test]

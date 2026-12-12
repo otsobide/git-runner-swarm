@@ -1,18 +1,19 @@
 /**
  * What runners do on their own, shown as the panel polls: a runner that
- * cannot register, retried or not, and an ephemeral runner done with its
- * job. The stand-in image refuses the token `expired`, as GitHub refuses
- * one, and takes an ephemeral runner's job in three seconds.
+ * cannot register, stopped where it would be retried for ever, and an
+ * ephemeral runner done with its job. The stand-in image refuses the
+ * token `expired`, as GitHub refuses one, and takes an ephemeral runner's
+ * job in three seconds.
  */
 import { expect, test } from '@playwright/test'
 
-import { createRunner, deleteTestRunners, owner, row } from '../support'
+import { containerOf, createRunner, deleteTestRunners, docker, owner, row, runnerNamed } from '../support'
 
 test.beforeEach(async ({ request }) => {
   await deleteTestRunners(request)
 })
 
-test('shows an ephemeral runner that cannot register as failed', async ({ page, request }) => {
+test('shows an ephemeral runner that cannot register as one that could not', async ({ page, request }) => {
   await createRunner(request, {
     url: `https://github.com/${owner.mine}/mindweaver`,
     name: 'expired',
@@ -22,22 +23,40 @@ test('shows an ephemeral runner that cannot register as failed', async ({ page, 
   await page.goto('/')
   const expired = row(page, owner.mine, 'expired')
 
-  await expect(expired).toContainText('Failed, exited with 1')
+  await expect(expired).toContainText('Could not register')
+  await expect(expired).toContainText('Its logs say why')
   await expect(expired.locator('.lamp')).toHaveClass(/lamp--down/)
   await expect(page.locator('.counts')).toContainText('failed')
 })
 
-test('shows a persistent runner that cannot register as being restarted', async ({ page, request }) => {
+test('stops a persistent runner that cannot register, rather than have it restarted for ever', async ({
+  page,
+  request,
+}) => {
   await createRunner(request, {
     url: `https://github.com/${owner.mine}/mindweaver`,
-    name: 'looping',
+    name: 'refused-again',
     token: 'expired',
   })
   await page.goto('/')
-  const looping = row(page, owner.mine, 'looping')
+  const refused = row(page, owner.mine, 'refused-again')
 
-  await expect(looping).toContainText('Restarting after exiting with 1', { timeout: 45_000 })
-  await expect(looping.locator('.lamp')).toHaveClass(/lamp--trouble/)
+  await expect(refused).toContainText('Could not register', { timeout: 45_000 })
+  await expect(refused.locator('.lamp')).toHaveClass(/lamp--down/)
+  await expect(refused.getByRole('button', { name: 'Start' })).toBeVisible()
+
+  // Its container is stopped, as a runner stopped by hand: Docker does
+  // not start it again, whatever its restart policy.
+  const runner = (await runnerNamed(request, 'refused-again'))!
+  expect(runner.status).toBe('exited')
+  expect(runner.exit_code).toBe(78)
+  expect(runner.registration_failed).toBe(true)
+  await page.waitForTimeout(3_000)
+  expect(docker('inspect', '--format', '{{.State.Status}}', containerOf(runner)).trim()).toBe('exited')
+
+  await refused.getByRole('button', { name: 'Logs' }).click()
+  const log = page.getByRole('dialog', { name: 'Logs of refused-again' }).getByLabel('Log of refused-again')
+  await expect(log).toContainText('could not register, and is stopped rather than restarted')
 })
 
 test('shows an ephemeral runner done with its job', async ({ page, request }) => {

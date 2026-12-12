@@ -4,14 +4,16 @@
 
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use serde_json::{Value, json};
-use swarm_application::ports::RunnerImage;
+use swarm_application::ports::{LaunchSpec, RunnerImage, RunnerRuntime, RuntimeError};
 use swarm_application::{RunnerImages, RunnerService};
-use swarm_domain::ImageReference;
+use swarm_domain::{ImageReference, LogLine, LogTail, Runner, RunnerDefinition, RunnerId};
 use swarm_github::GitHubOfficialImage;
+use swarm_http::AllowedHosts;
 use swarm_memory::InMemoryRuntime;
 use tower::ServiceExt;
 
@@ -30,18 +32,72 @@ struct Answer {
 
 fn panel() -> Panel {
     let runtime = Arc::new(InMemoryRuntime::new());
+    Panel {
+        router: router(runtime.clone()),
+        runtime,
+    }
+}
+
+/// The API, managing runners on `runtime`.
+fn router(runtime: Arc<dyn RunnerRuntime>) -> Router {
     let images =
         RunnerImages::new([Arc::new(GitHubOfficialImage::default()) as Arc<dyn RunnerImage>]);
-    let service = Arc::new(RunnerService::new(runtime.clone(), images));
-    Panel {
-        router: swarm_http::router(service, None),
-        runtime,
+    let service = Arc::new(RunnerService::new(runtime, images));
+    swarm_http::router(service, None, AllowedHosts::default())
+}
+
+/// An engine that is down: whatever it is asked, it cannot be reached.
+struct EngineDown;
+
+fn down<T>() -> Result<T, RuntimeError> {
+    Err(RuntimeError::Unreachable("no such socket".to_owned()))
+}
+
+#[async_trait]
+impl RunnerRuntime for EngineDown {
+    async fn ping(&self) -> Result<(), RuntimeError> {
+        down()
+    }
+
+    async fn ensure_image(&self, _: &ImageReference) -> Result<(), RuntimeError> {
+        down()
+    }
+
+    async fn launch(&self, _: &RunnerDefinition, _: &LaunchSpec) -> Result<Runner, RuntimeError> {
+        down()
+    }
+
+    async fn list(&self) -> Result<Vec<Runner>, RuntimeError> {
+        down()
+    }
+
+    async fn find(&self, _: RunnerId) -> Result<Option<Runner>, RuntimeError> {
+        down()
+    }
+
+    async fn start(&self, _: RunnerId) -> Result<(), RuntimeError> {
+        down()
+    }
+
+    async fn stop(&self, _: RunnerId) -> Result<(), RuntimeError> {
+        down()
+    }
+
+    async fn remove(&self, _: RunnerId) -> Result<(), RuntimeError> {
+        down()
+    }
+
+    async fn logs(&self, _: RunnerId, _: LogTail) -> Result<Vec<LogLine>, RuntimeError> {
+        down()
     }
 }
 
 impl Panel {
     async fn send(&self, method: Method, uri: &str, body: Option<Value>) -> Answer {
-        let request = Request::builder().method(method).uri(uri);
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, "localhost:8080");
         let request = match body {
             Some(body) => request
                 .header(header::CONTENT_TYPE, "application/json")
@@ -113,6 +169,22 @@ async fn says_it_is_up() {
 }
 
 #[tokio::test]
+async fn says_it_is_not_up_when_it_cannot_reach_its_engine() {
+    let panel = Panel {
+        router: router(Arc::new(EngineDown)),
+        runtime: Arc::new(InMemoryRuntime::new()),
+    };
+
+    let answer = panel.get("/api/health").await;
+
+    assert_eq!(answer.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        answer.body,
+        json!({ "error": "the container engine cannot be reached: no such socket" })
+    );
+}
+
+#[tokio::test]
 async fn lists_the_images_runners_can_be_created_from() {
     let answer = panel().get("/api/images").await;
 
@@ -148,6 +220,7 @@ async fn creates_a_runner_running_after_pulling_its_image() {
     assert_eq!(answer.body["labels"], json!(["gpu"]));
     assert_eq!(answer.body["lifecycle"], "persistent");
     assert_eq!(answer.body["status"], "running");
+    assert_eq!(answer.body["registration_failed"], false);
     assert!(
         panel
             .runtime

@@ -65,8 +65,11 @@ registers. Nothing else in the backend knows anything about images.
 
    The command must register the runner only on the container's first
    start (the token expires within the hour), keep the token from the
-   jobs, and leave the runner as the process `docker stop` signals.
-   The `SCRIPT` in `swarm-github/src/official.rs` does all three for
+   jobs, leave the runner as the process `docker stop` signals, and
+   exit with 78 (`Runner::UNREGISTERED_EXIT_CODE`) when the runner
+   cannot register, and for nothing else: the panel stops a runner
+   that exits with it, rather than have it restarted for ever.
+   The `SCRIPT` in `swarm-github/src/official.rs` does all four for
    GitHub's image; an image laid out like GitHub's is best adapted in
    that crate, where it can reuse the script.
 
@@ -145,7 +148,12 @@ An engine's adapter must:
 - **apply the launch spec** as it is given (command, environment,
   restart policy) and never show a secret variable's value;
 - **treat starting a running runner, and stopping a stopped one, as
-  done**, and an unknown runner as `RuntimeError::NotFound`.
+  done**, and an unknown runner as `RuntimeError::NotFound`;
+- **leave a runner stopped while it is being restarted as it last
+  exited**, with that exit code and not to be restarted: it is how a
+  runner that could not register is taken out of its restarts;
+- **say whether the engine answers** (`ping`), which is what the
+  panel's health is.
 
 Then add a value of `GRS_RUNTIME` for it in `swarm-server/src/config.rs`,
 and a branch in `runtime()` in `main.rs`. Its tests should mirror

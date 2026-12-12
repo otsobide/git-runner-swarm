@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use swarm_docker::GpuDevices;
 use swarm_domain::{ImageReference, InvalidValue};
+use swarm_http::AllowedHosts;
 use thiserror::Error;
 
 /// The address the panel listens on unless `GRS_LISTEN` says otherwise.
@@ -30,6 +31,10 @@ pub const DEFAULT_RUNNER_GPUS: &str = GpuDevices::DEFAULT;
 pub struct Config {
     /// `GRS_LISTEN`: the address and port to listen on.
     pub listen: SocketAddr,
+    /// `GRS_ALLOWED_HOSTS`: the names the panel is served as, besides
+    /// `localhost` and IP addresses, comma-separated. What is sent to any
+    /// other name is refused.
+    pub allowed_hosts: AllowedHosts,
     /// `GRS_WEB_DIR`: the directory the web panel was built into. Without
     /// one, the server is the API alone.
     pub web_dir: Option<PathBuf>,
@@ -93,6 +98,15 @@ impl Config {
             expected: "an address and a port, such as 0.0.0.0:8080",
         })?;
 
+        let allowed_hosts = match variable("GRS_ALLOWED_HOSTS") {
+            None => AllowedHosts::default(),
+            Some(names) => AllowedHosts::parse(&names).ok_or(ConfigError::Invalid {
+                variable: "GRS_ALLOWED_HOSTS",
+                value: names,
+                expected: "host names without scheme or port, comma-separated, such as runners.example.com",
+            })?,
+        };
+
         let runtime = match variable("GRS_RUNTIME").as_deref() {
             None | Some("docker") => RuntimeKind::Docker,
             Some("memory") => RuntimeKind::Memory,
@@ -145,6 +159,7 @@ impl Config {
 
         Ok(Self {
             listen,
+            allowed_hosts,
             web_dir: variable("GRS_WEB_DIR").map(PathBuf::from),
             runtime,
             github_image,
@@ -174,6 +189,7 @@ mod tests {
         let config = config(&[]).unwrap();
 
         assert_eq!(config.listen, "0.0.0.0:8080".parse().unwrap());
+        assert!(config.allowed_hosts.is_empty());
         assert_eq!(config.web_dir, None);
         assert_eq!(config.runtime, RuntimeKind::Docker);
         assert_eq!(
@@ -189,6 +205,7 @@ mod tests {
     fn reads_every_variable_it_is_given() {
         let config = config(&[
             ("GRS_LISTEN", "127.0.0.1:9000"),
+            ("GRS_ALLOWED_HOSTS", "runners.example.com, runners.lan"),
             ("GRS_WEB_DIR", "/app/web"),
             ("GRS_RUNTIME", "memory"),
             ("GRS_GITHUB_IMAGE", "ghcr.io/actions/actions-runner:2.338.2"),
@@ -199,6 +216,10 @@ mod tests {
         .unwrap();
 
         assert_eq!(config.listen, "127.0.0.1:9000".parse().unwrap());
+        assert_eq!(
+            config.allowed_hosts.to_string(),
+            "runners.example.com,runners.lan"
+        );
         assert_eq!(config.web_dir, Some(PathBuf::from("/app/web")));
         assert_eq!(config.runtime, RuntimeKind::Memory);
         assert_eq!(
@@ -222,6 +243,8 @@ mod tests {
     fn says_which_variable_it_cannot_run_with() {
         for (variable, value) in [
             ("GRS_LISTEN", "8080"),
+            ("GRS_ALLOWED_HOSTS", "https://runners.example.com"),
+            ("GRS_ALLOWED_HOSTS", ","),
             ("GRS_RUNTIME", "podman"),
             ("GRS_STOP_TIMEOUT", "-1"),
             ("GRS_STOP_TIMEOUT", "soon"),

@@ -1,9 +1,11 @@
 use std::fmt;
 use std::sync::Arc;
 
+use futures_util::lock::Mutex;
 use swarm_domain::{
     EngineAccess, Forge, GpuAccess, LogLine, LogTail, RegistrationToken, Runner, RunnerDefinition,
     RunnerFilter, RunnerId, RunnerLabels, RunnerLifecycle, RunnerLimits, RunnerName, RunnerScope,
+    RunnerStatus,
 };
 use thiserror::Error;
 
@@ -14,6 +16,9 @@ use crate::ports::{RunnerImage, RunnerRuntime, RuntimeError};
 pub struct RunnerService {
     runtime: Arc<dyn RunnerRuntime>,
     images: RunnerImages,
+    /// Held while a runner is created, so runners are created one at a
+    /// time: see [`RunnerService::create`].
+    creating: Mutex<()>,
 }
 
 /// What a runner is to be created as, and the token it registers with.
@@ -84,7 +89,21 @@ impl fmt::Debug for RunnerService {
 
 impl RunnerService {
     pub fn new(runtime: Arc<dyn RunnerRuntime>, images: RunnerImages) -> Self {
-        Self { runtime, images }
+        Self {
+            runtime,
+            images,
+            creating: Mutex::new(()),
+        }
+    }
+
+    /// Checks the runtime runners run on answers: without it, the panel
+    /// serves but can do nothing.
+    ///
+    /// # Errors
+    ///
+    /// When the runtime cannot be reached.
+    pub async fn health(&self) -> Result<(), RunnerError> {
+        Ok(self.runtime.ping().await?)
     }
 
     /// The images runners can be created from.
@@ -94,6 +113,11 @@ impl RunnerService {
 
     /// Creates a runner and starts it, pulling its image first if the
     /// runtime does not have it.
+    ///
+    /// Runners are created one at a time: a name is found free and then
+    /// taken, and of two runners asked for at once under one name in one
+    /// scope, both would find it free. The second waits for the first, and
+    /// is refused.
     ///
     /// # Errors
     ///
@@ -116,6 +140,7 @@ impl RunnerService {
         .with_engine_access(command.engine_access)
         .with_gpu_access(command.gpu_access);
 
+        let _creating = self.creating.lock().await;
         let runners = self.runtime.list().await?;
         if runners
             .iter()
@@ -135,13 +160,17 @@ impl RunnerService {
     /// The runners `filter` matches, newest first, and by name among
     /// runners created at once.
     ///
+    /// A runner found being restarted after it could not register is
+    /// stopped first, and listed as it then is: see
+    /// [`Runner::could_not_register`].
+    ///
     /// # Errors
     ///
-    /// When the runtime cannot list its runners.
+    /// When the runtime cannot list its runners, or stop one that could
+    /// not register.
     pub async fn list(&self, filter: &RunnerFilter) -> Result<Vec<Runner>, RunnerError> {
         let mut runners: Vec<Runner> = self
-            .runtime
-            .list()
+            .settled()
             .await?
             .into_iter()
             .filter(|runner| filter.matches(runner))
@@ -217,6 +246,36 @@ impl RunnerService {
         Ok(self.runtime.logs(id, tail).await?)
     }
 
+    /// Every runner, once none is restarted that could not register.
+    ///
+    /// A persistent runner is started again whenever it exits, which is
+    /// what brings it back after a crash or a reboot. One that could not
+    /// register would be started again for ever, to ask its forge the same
+    /// thing with the same token. Nothing but the panel can tell the two
+    /// apart, so the panel stops the second where it finds it: it stays
+    /// as it failed, saying why, until it is started by hand or deleted.
+    async fn settled(&self) -> Result<Vec<Runner>, RuntimeError> {
+        let runners = self.runtime.list().await?;
+        let given_up: Vec<RunnerId> = runners
+            .iter()
+            .filter(|runner| {
+                runner.status() == RunnerStatus::Restarting && runner.could_not_register()
+            })
+            .map(Runner::id)
+            .collect();
+        if given_up.is_empty() {
+            return Ok(runners);
+        }
+        for id in given_up {
+            match self.runtime.stop(id).await {
+                // Deleted since it was listed: there is nothing left to stop.
+                Ok(()) | Err(RuntimeError::NotFound(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        self.runtime.list().await
+    }
+
     fn image_for(&self, forge: Forge, key: Option<&str>) -> Result<&dyn RunnerImage, RunnerError> {
         let Some(key) = key else {
             return self
@@ -243,7 +302,7 @@ impl RunnerService {
 mod tests {
     use std::time::{Duration, SystemTime};
 
-    use swarm_domain::{ImageReference, OwnerName, RunnerStatus};
+    use swarm_domain::{ImageReference, OwnerName};
 
     use super::*;
     use crate::testing::{FakeImage, FakeRuntime};
@@ -480,6 +539,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn refuses_the_second_of_two_runners_created_at_once_under_one_name() {
+        let runtime = Arc::new(FakeRuntime::default());
+        let service = service(&runtime);
+
+        let (first, second) = tokio::join!(
+            service.create(command("https://github.com/otsobide/mindweaver", "builder")),
+            service.create(command("https://github.com/otsobide/mindweaver", "Builder")),
+        );
+
+        assert!(first.is_ok());
+        assert!(matches!(second, Err(RunnerError::NameTaken { .. })));
+        assert_eq!(runtime.launched().len(), 1);
+    }
+
+    #[tokio::test]
     async fn takes_a_name_another_runner_goes_by_elsewhere() {
         let runtime = Arc::new(FakeRuntime::holding([existing(
             "https://github.com/otsobide/other",
@@ -534,6 +608,61 @@ mod tests {
         let runners = service(&runtime).list(&RunnerFilter::any()).await.unwrap();
 
         assert_eq!(names(&runners), ["newest-a", "newest-b", "oldest"]);
+    }
+
+    /// A persistent runner as its engine reports it between two starts,
+    /// having exited with `code`.
+    fn restarting(name: &str, code: i64) -> Runner {
+        let runner = existing("https://github.com/otsobide/mindweaver", name);
+        Runner::new(
+            runner.definition().clone(),
+            runner.image().clone(),
+            RunnerStatus::Restarting,
+            runner.created_at(),
+        )
+        .with_exit_code(code)
+    }
+
+    #[tokio::test]
+    async fn stops_a_runner_being_restarted_after_it_could_not_register() {
+        let unregistered = restarting("unregistered", Runner::UNREGISTERED_EXIT_CODE);
+        let runtime = Arc::new(FakeRuntime::holding([unregistered.clone()]));
+
+        let runners = service(&runtime).list(&RunnerFilter::any()).await.unwrap();
+
+        assert_eq!(runners.len(), 1);
+        assert_eq!(runners[0].status(), RunnerStatus::Exited);
+        assert!(runners[0].could_not_register());
+        assert_eq!(
+            runtime.runner(unregistered.id()).unwrap().status(),
+            RunnerStatus::Exited
+        );
+    }
+
+    #[tokio::test]
+    async fn leaves_a_runner_being_restarted_after_it_failed_at_anything_else() {
+        let crashed = restarting("crashed", 1);
+        let runtime = Arc::new(FakeRuntime::holding([crashed.clone()]));
+
+        let runners = service(&runtime).list(&RunnerFilter::any()).await.unwrap();
+
+        assert_eq!(runners[0].status(), RunnerStatus::Restarting);
+        assert_eq!(
+            runtime.runner(crashed.id()).unwrap().status(),
+            RunnerStatus::Restarting
+        );
+    }
+
+    #[tokio::test]
+    async fn says_whether_its_runtime_answers() {
+        let answering = Arc::new(FakeRuntime::default());
+        let unreachable = Arc::new(FakeRuntime::unreachable());
+
+        assert!(service(&answering).health().await.is_ok());
+        assert!(matches!(
+            service(&unreachable).health().await,
+            Err(RunnerError::Runtime(RuntimeError::Unreachable(_)))
+        ));
     }
 
     #[tokio::test]

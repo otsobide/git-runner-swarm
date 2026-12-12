@@ -37,6 +37,7 @@ function runner(overrides: Partial<Runner> = {}): Runner {
     image: 'ghcr.io/actions/actions-runner:latest',
     status: 'running',
     exit_code: null,
+    registration_failed: false,
     created_at: 1_700_000_000,
     ...overrides,
   }
@@ -68,6 +69,14 @@ describe('statusText', () => {
   it('tells a failed runner from a stopped one', () => {
     expect(statusText(runner({ status: 'exited', exit_code: 1 }))).toBe('Failed, exited with 1')
     expect(statusText(runner({ status: 'exited', exit_code: 0 }))).toBe('Stopped')
+  })
+
+  it('says a runner could not register, rather than the code it exited with', () => {
+    const unregistered = runner({ status: 'exited', exit_code: 78, registration_failed: true })
+
+    expect(statusText(unregistered)).toBe('Could not register')
+    expect(statusText({ ...unregistered, status: 'restarting' })).toBe('Could not register')
+    expect(healthOf(unregistered)).toBe('down')
   })
 
   it('says an ephemeral runner that exited cleanly is done with its job', () => {

@@ -102,7 +102,10 @@ Built from these:
   **conflict** when they would register under the same name in the same
   scope, since the forge would let the second replace the first.
 - `Runner`: a definition plus what the runtime says of it now: image,
-  status, exit code, creation time.
+  status, exit code, creation time. A runner whose container exited
+  with 78 **could not register**: the one code every runner image's
+  command keeps for that, so the panel can tell such a runner from one
+  that failed at its work.
 - `RunnerFilter`: which runners a list asks for (forge, owner,
   repository, scope kind, status, label, free text), and whether one
   runner matches.
@@ -110,13 +113,14 @@ Built from these:
 ### `swarm-application`: the use cases and their ports
 
 `RunnerService` holds one method per use case: `create`, `list`,
-`get`, `start`, `stop`, `delete` and `logs`. It needs two things from outside,
-declared as ports (`swarm_application::ports`):
+`get`, `start`, `stop`, `delete`, `logs` and `health`. It needs two
+things from outside, declared as ports (`swarm_application::ports`):
 
 ```rust
 /// Where runners run and are kept.
 #[async_trait]
 pub trait RunnerRuntime: Send + Sync {
+    async fn ping(&self) -> Result<(), RuntimeError>;
     async fn ensure_image(&self, image: &ImageReference) -> Result<(), RuntimeError>;
     async fn launch(&self, runner: &RunnerDefinition, spec: &LaunchSpec) -> Result<Runner, RuntimeError>;
     async fn list(&self) -> Result<Vec<Runner>, RuntimeError>;
@@ -145,6 +149,21 @@ images know nothing of Docker.
 
 `RunnerImages` holds the images runners can be created from, by key,
 and picks a forge's default when a request names none.
+
+Two rules live in the use cases, as no adapter could hold them:
+
+- **Runners are created one at a time.** A name is found free and then
+  taken, and of two runners asked for at once under one name both would
+  find it free; the service holds a lock from the one to the other.
+- **A runner that could not register is stopped, not restarted.** A
+  persistent runner's restart policy starts it again whenever it exits,
+  which is what brings it back after a crash or a reboot, and would
+  have one that cannot register ask its forge the same thing for ever.
+  Docker cannot tell the two apart, so `list` stops any runner it finds
+  being restarted after exiting with 78, and lists it as it then is.
+  The panel lists every five seconds while it is open, so such a runner
+  loops for a few seconds; with no panel open and nothing else listing,
+  it loops until something does.
 
 `RunnerError` says why a use case failed: no such runner, the name is
 taken in that scope, no such image, an image of another forge, no image
@@ -233,7 +252,11 @@ gives its containers a short bash script as their command:
 
 1. If the container has never registered (no `.runner` file), it runs
    `config.sh --unattended --replace --work _work --url … --token …
-   --name …`, plus `--labels` and `--ephemeral` when they apply.
+   --name …`, plus `--labels` and `--ephemeral` when they apply. If
+   that fails, it exits with 78, whatever `config.sh` exited with: the
+   runner could not register. Asked to stop meanwhile, it waits for
+   what registering comes to, so its exit code says even then whether
+   the runner registered.
 2. It unsets `RUNNER_TOKEN`, so the jobs the runner runs (which inherit
    its environment) do not see it.
 3. It `exec`s `run.sh`, so the runner is the process `docker stop`
@@ -273,6 +296,14 @@ objects at the edge. Unknown fields in a body or a query are refused, and
 `ApiError` maps each failure to a status and a body naming the field at
 fault (see [api.md](api.md#errors)).
 
+Before any of it, a request is checked for the names it carries
+(`hosts.rs`): it is answered only when sent to a name the panel is
+served as (its `Host`), from no page or from a page of the panel's own
+(its `Origin`). That is what keeps a page of another site, open in the
+browser of someone who can reach the panel, from using the panel
+through a name of its own (see
+[security.md](security.md#the-names-the-panel-answers-to)).
+
 ### `swarm-server`: the composition root
 
 The binary, `git-runner-swarm`. The only code that knows every adapter.
@@ -281,6 +312,10 @@ It reads the configuration from the environment (`config.rs`, see
 images, hands them to a `RunnerService`, and serves the router. Logs go
 to stderr, in colour only on a terminal. On SIGTERM or Ctrl-C it
 finishes the requests under way and exits; runners are left running.
+
+Run as `git-runner-swarm healthcheck`, it serves nothing: it asks the
+panel serving on the configured address for `GET /api/health`, and
+exits 0 if that answers `200`, 1 with the reason if not.
 
 ## How a runner is created
 
@@ -291,7 +326,8 @@ finishes the requests under way and exits; runners are left running.
 3. `RunnerService::create` picks the image (the one asked for, or the
    forge's default) and makes a `RunnerDefinition` with a new id.
 4. It lists the existing runners, and refuses the new one (`409`) if
-   another has the same name in the same scope, ignoring case.
+   another has the same name in the same scope, ignoring case. From
+   here to the runner's launch, no other runner is created.
 5. The image adapter turns the definition and the token into a
    `LaunchSpec`.
 6. The runtime pulls the image if Docker lacks it, finds the groups of
@@ -349,7 +385,9 @@ The `Dockerfile` has three stages: Node builds the web panel, Rust
 builds the server (with Cargo's registry and target directory as build
 caches), and both land in `gcr.io/distroless/cc-debian13`, which holds
 the C runtime the binary needs and nothing else: no shell, no package
-manager. The image is about 54 MB.
+manager. The image is about 54 MB. With nothing in it to check the panel
+with, its `HEALTHCHECK` is the panel's own binary, run as
+`git-runner-swarm healthcheck`.
 
 It is built for linux/amd64 and linux/arm64. The two build stages run on
 the platform doing the build, whichever the image is for: the web panel

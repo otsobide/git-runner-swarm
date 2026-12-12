@@ -81,6 +81,7 @@ Environment variables, each optional:
 | `GRS_RUNNER_DOCKER_SOCKET` | `/var/run/docker.sock`                  | Docker's socket on the host, for runners given Docker.         |
 | `GRS_RUNNER_GPUS`          | `/dev/dri`                              | The GPUs runners given the host's get: device paths, `nvidia`. |
 | `GRS_LISTEN`               | `0.0.0.0:8080`                          | The address the panel listens on, in its container.            |
+| `GRS_ALLOWED_HOSTS`        | none                                    | The names the panel is reached by, besides `localhost` and IP addresses. |
 | `RUST_LOG`                 | `info`                                  | How much the panel logs.                                       |
 
 Every setting, with recipes, is in the
@@ -91,7 +92,8 @@ Every setting, with recipes, is in the
 Whoever can reach the panel controls the host's Docker, which is root on
 the host, and the panel has no login yet. Publish its port on
 `127.0.0.1` only, as above, and reach it through an SSH tunnel, or put
-it behind a proxy that authenticates. The jobs of a runner given the
+it behind a proxy that authenticates, and tell the panel the name it is
+then reached by (`GRS_ALLOWED_HOSTS`). The jobs of a runner given the
 host's Docker are as much root on the host. See the
 [security guide](https://github.com/otsobide/git-runner-swarm/blob/main/docs/security.md).
 

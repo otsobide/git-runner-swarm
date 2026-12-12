@@ -49,15 +49,19 @@ Worth knowing about:
   real GitHub image adapter and the in-memory runtime.
 - `swarm-github/tests/registration_script.rs` runs the official image's
   script in bash, with stand-ins for `config.sh` and `run.sh`: that it
-  registers once, passes labels and `--ephemeral` only when asked, and
-  hides the token from the runner.
+  registers once, passes labels and `--ephemeral` only when asked,
+  hides the token from the runner, and exits as a runner that could not
+  register when it cannot, even stopped while it tries.
 - `swarm-docker/tests/docker_runtime.rs` runs the Docker runtime against
   the engine.
 - `swarm-http/tests/` drives the router with requests, against the
-  in-memory runtime.
+  in-memory runtime; `hosts.rs` there, with requests sent to names the
+  panel is not served as, and from pages of other sites.
 - `swarm-server/tests/server.rs` starts the binary as a process: that it
   reads its environment, refuses bad settings and an unreachable Docker,
-  stops cleanly on SIGTERM, and never logs a runner's token.
+  refuses what is sent to another name, checks a panel's health when
+  run as `healthcheck`, stops cleanly on SIGTERM, and never logs a
+  runner's token.
 
 ### The web panel
 
@@ -109,7 +113,7 @@ panel.
 | `creating.spec.ts`    | Creating runners from the form, for a repository and for an owner, and what each registered with; a refused value pointed at in its field; a second runner of a name refused. |
 | `lifecycle.spec.ts`   | Stopping, starting (without registering twice) and deleting runners, and their containers following.              |
 | `filters.spec.ts`     | Runners racked by owner; searching, and filtering by owner, repository, status and label; no match, and clearing. |
-| `statuses.spec.ts`    | A runner failing, restarting, and finishing its one job, as the panel shows them.                                 |
+| `statuses.spec.ts`    | A runner that cannot register, shown as one and stopped rather than restarted, and a runner finishing its one job. |
 | `persistence.spec.ts` | Runners outliving the panel: restarted, it finds them again.                                                      |
 | `logs.spec.ts`        | A runner's logs from its row: what its container wrote, kept current while open, and why a runner failed.         |
 

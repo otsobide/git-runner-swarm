@@ -289,6 +289,7 @@ be done with it.
 | ------ | ----------------------------------- | ------------------------------------------------------------------------------------------------- |
 | green  | Running                             | The container runs: the runner is registered, or registering.                                     |
 | amber, blinking | Restarting after exiting with *n* | The runner exited with code *n* and Docker is starting it again, over and over. Something is wrong. |
+| red    | Could not register                  | GitHub refused the runner's token, or could not be reached. The runner is stopped; its logs say why. |
 | red    | Failed, exited with *n*             | The runner exited with code *n* and will not be restarted.                                        |
 | red    | Dead                                | Docker could not stop or remove the container cleanly.                                            |
 | grey   | Stopped                             | A persistent runner, stopped from the panel (or by Docker).                                       |
@@ -331,7 +332,9 @@ until it is started again. Docker does not restart a stopped runner,
 not even after a reboot.
 
 **Start** starts a stopped runner's container again. It needs no new
-token: the runner's registration is kept in its container.
+token: the runner's registration is kept in its container. A runner
+that could not register has none, so starting it tries to register it
+again, with the token it was created with.
 
 **Delete**, after a confirmation in the row, removes the runner's
 container (stopping it first) and everything in it. GitHub keeps
@@ -399,15 +402,22 @@ docker compose logs -f panel
 
 ## Troubleshooting
 
-**A new runner shows *Restarting after exiting with 1*, and never
-appears on GitHub.** It could not register. Its **Logs** say why; most
-often:
+**A new runner shows *Could not register*, and never appears on
+GitHub.** Its **Logs** say why; most often:
 
 - the token expired (an hour after GitHub showed it);
 - the token is for another repository or organization than the URL;
-- the URL is a personal account's, which GitHub has no runners for.
+- the URL is a personal account's, which GitHub has no runners for;
+- the host could not reach GitHub.
 
-Delete the runner, get a fresh token, and create it again.
+The panel stops such a runner rather than leave Docker to restart it
+for ever. If what kept it from registering has passed and its token
+still lasts, **Start** tries again. Otherwise delete the runner, get a
+fresh token, and create it again.
+
+**A runner shows *Restarting after exiting with …*.** It registered,
+and keeps failing at its work: its **Logs** say how. Docker starts it
+again each time, until it is stopped or deleted.
 
 **A runner shows *Running* but GitHub shows it *Offline*.** It may
 still be registering (give it a few seconds), or it cannot reach
@@ -434,6 +444,17 @@ Docker.
 **The panel shows *The panel's server cannot be reached*.** The panel's
 container stopped. `docker compose ps` and `docker compose logs panel`
 say why.
+
+**The browser shows *this panel is not served as …* instead of the
+panel.** The panel is being reached by a name it was not told, behind a
+proxy for one: list the name in
+[`GRS_ALLOWED_HOSTS`](configuration.md#grs_allowed_hosts). By
+`localhost` or an IP address, it needs none.
+
+**`docker ps` shows the panel as *unhealthy*.** It serves, but cannot
+reach Docker: the socket is no longer the one it was given, or Docker
+does not answer. `docker inspect --format '{{json .State.Health}}'` on
+the panel's container says what its last checks found.
 
 **The panel exits at start, saying Docker cannot be reached.** The
 Docker socket is not mounted into its container, or `DOCKER_HOST`

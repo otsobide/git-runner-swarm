@@ -54,6 +54,11 @@ impl InMemoryRuntime {
 
 #[async_trait]
 impl RunnerRuntime for InMemoryRuntime {
+    /// Memory is always there.
+    async fn ping(&self) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+
     async fn ensure_image(&self, image: &ImageReference) -> Result<(), RuntimeError> {
         self.images.lock().unwrap().insert(image.clone());
         Ok(())

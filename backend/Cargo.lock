@@ -830,6 +830,7 @@ name = "swarm-application"
 version = "0.3.0"
 dependencies = [
  "async-trait",
+ "futures-util",
  "swarm-domain",
  "swarm-github",
  "swarm-memory",
@@ -873,6 +874,7 @@ dependencies = [
 name = "swarm-http"
 version = "0.3.0"
 dependencies = [
+ "async-trait",
  "axum",
  "serde",
  "serde_json",

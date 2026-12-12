@@ -64,6 +64,10 @@ impl RunnerImage for FakeImage {
 
 /// A runtime holding runners in memory, which records the images it was
 /// asked to pull and the specs it was asked to launch.
+///
+/// Like an engine, it does not make sure of an image at once: whatever
+/// else is under way gets to run meanwhile, as it would while an engine
+/// answered.
 #[derive(Default)]
 pub(crate) struct FakeRuntime {
     runners: Mutex<Vec<Runner>>,
@@ -71,6 +75,7 @@ pub(crate) struct FakeRuntime {
     launched: Mutex<Vec<LaunchSpec>>,
     logs: Mutex<HashMap<RunnerId, Vec<LogLine>>>,
     pulls_fail: bool,
+    unreachable: bool,
 }
 
 impl FakeRuntime {
@@ -85,6 +90,14 @@ impl FakeRuntime {
     pub(crate) fn failing_pulls() -> Self {
         Self {
             pulls_fail: true,
+            ..Self::default()
+        }
+    }
+
+    /// A runtime that does not answer when asked whether it is there.
+    pub(crate) fn unreachable() -> Self {
+        Self {
+            unreachable: true,
             ..Self::default()
         }
     }
@@ -115,25 +128,43 @@ impl FakeRuntime {
             .cloned()
     }
 
+    /// Puts a runner in `status`. One stopped between two starts keeps
+    /// the code it last exited with, as an engine's does.
     fn set_status(&self, id: RunnerId, status: RunnerStatus) -> Result<(), RuntimeError> {
         let mut runners = self.runners.lock().unwrap();
         let runner = runners
             .iter_mut()
             .find(|runner| runner.id() == id)
             .ok_or(RuntimeError::NotFound(id))?;
-        *runner = Runner::new(
+        let exited_with = match (runner.status(), status) {
+            (RunnerStatus::Restarting, RunnerStatus::Exited) => runner.exit_code(),
+            _ => None,
+        };
+        let updated = Runner::new(
             runner.definition().clone(),
             runner.image().clone(),
             status,
             runner.created_at(),
         );
+        *runner = match exited_with {
+            Some(code) => updated.with_exit_code(code),
+            None => updated,
+        };
         Ok(())
     }
 }
 
 #[async_trait]
 impl RunnerRuntime for FakeRuntime {
+    async fn ping(&self) -> Result<(), RuntimeError> {
+        if self.unreachable {
+            return Err(RuntimeError::Unreachable("no socket".to_owned()));
+        }
+        Ok(())
+    }
+
     async fn ensure_image(&self, image: &ImageReference) -> Result<(), RuntimeError> {
+        tokio::task::yield_now().await;
         if self.pulls_fail {
             return Err(RuntimeError::ImageUnavailable {
                 image: image.clone(),

@@ -12,6 +12,9 @@ use crate::ports::LaunchSpec;
 /// left unlisted.
 #[async_trait]
 pub trait RunnerRuntime: Send + Sync {
+    /// Checks the engine answers, without asking anything of it.
+    async fn ping(&self) -> Result<(), RuntimeError>;
+
     /// Makes sure containers can be started from `image`, pulling it if
     /// the engine does not have it.
     async fn ensure_image(&self, image: &ImageReference) -> Result<(), RuntimeError>;
@@ -40,6 +43,7 @@ pub trait RunnerRuntime: Send + Sync {
 
     /// Removes a runner's container, stopping it first if it runs.
     async fn remove(&self, id: RunnerId) -> Result<(), RuntimeError>;
+
     /// The latest lines a runner's container logged, as many as `tail`
     /// says at most, oldest first.
     async fn logs(&self, id: RunnerId, tail: LogTail) -> Result<Vec<LogLine>, RuntimeError>;

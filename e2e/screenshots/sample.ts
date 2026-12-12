@@ -22,6 +22,7 @@ export interface SampleRunner {
   image: string
   status: 'running' | 'restarting' | 'exited'
   exit_code: number | null
+  registration_failed: boolean
   created_at: number
 }
 
@@ -54,6 +55,7 @@ function runner(url: string, name: string, rest: Partial<SampleRunner> = {}): Sa
     image,
     status: 'running',
     exit_code: null,
+    registration_failed: false,
     created_at: now - days,
     ...rest,
   }

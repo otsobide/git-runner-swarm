@@ -32,6 +32,7 @@ export interface Runner {
   owner: string
   status: string
   exit_code: number | null
+  registration_failed: boolean
 }
 
 export interface NewRunner {

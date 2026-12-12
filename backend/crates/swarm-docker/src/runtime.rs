@@ -94,15 +94,6 @@ impl DockerRuntime {
         self
     }
 
-    /// Checks the engine answers.
-    ///
-    /// # Errors
-    ///
-    /// When it does not.
-    pub async fn ping(&self) -> Result<(), RuntimeError> {
-        self.docker.ping().await.map(drop).map_err(engine_error)
-    }
-
     /// The runner a container runs, if the container exists and is a
     /// runner's. One whose labels cannot be read back is left out, with a
     /// warning, rather than failing every list it would be in.
@@ -240,6 +231,10 @@ impl DockerRuntime {
 
 #[async_trait]
 impl RunnerRuntime for DockerRuntime {
+    async fn ping(&self) -> Result<(), RuntimeError> {
+        self.docker.ping().await.map(drop).map_err(engine_error)
+    }
+
     async fn ensure_image(&self, image: &ImageReference) -> Result<(), RuntimeError> {
         match self.docker.inspect_image(image.as_str()).await {
             Ok(_) => return Ok(()),

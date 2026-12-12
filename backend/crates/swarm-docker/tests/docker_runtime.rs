@@ -8,6 +8,7 @@
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixListener;
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use bollard::Docker;
 use bollard::models::RestartPolicyNameEnum;
@@ -18,7 +19,7 @@ use swarm_application::ports::{
 use swarm_docker::{DockerRuntime, EngineSocket, GpuDevices};
 use swarm_domain::{
     CpuLimit, EngineAccess, Forge, GpuAccess, ImageReference, LogLine, LogStream, LogTail,
-    MemoryLimit, RunnerDefinition, RunnerId, RunnerLabels, RunnerLifecycle, RunnerLimits,
+    MemoryLimit, Runner, RunnerDefinition, RunnerId, RunnerLabels, RunnerLifecycle, RunnerLimits,
     RunnerName, RunnerScope, RunnerStatus,
 };
 
@@ -370,6 +371,50 @@ async fn stops_and_starts_a_runner_once_or_twice_alike() {
     runtime.start(id).await.unwrap();
     runtime.start(id).await.unwrap();
     assert_eq!(status(&runtime, id).await, RunnerStatus::Running);
+}
+
+#[tokio::test]
+#[ignore = "needs a Docker engine; run with --include-ignored"]
+async fn stops_a_runner_being_restarted_and_keeps_the_code_it_exited_with() {
+    let runtime = runtime();
+    let definition = definition("unregistered");
+    let id = definition.id();
+    let _removed = Removed(id);
+    runtime
+        .ensure_image(&ImageReference::new(IMAGE).unwrap())
+        .await
+        .unwrap();
+    // What a runner that cannot register does: exits at once, with the
+    // code that says so, to be started again by its restart policy.
+    let mut spec = sleeping();
+    spec.command = vec![
+        "sh".to_owned(),
+        "-c".to_owned(),
+        format!("exit {}", Runner::UNREGISTERED_EXIT_CODE),
+    ];
+    runtime.launch(&definition, &spec).await.unwrap();
+    let waiting = Instant::now();
+    let restarting = loop {
+        let runner = runtime.find(id).await.unwrap().unwrap();
+        if runner.status() == RunnerStatus::Restarting {
+            break runner;
+        }
+        assert!(
+            waiting.elapsed() < Duration::from_secs(30),
+            "the engine never restarted it"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert!(restarting.could_not_register());
+
+    runtime.stop(id).await.unwrap();
+
+    let stopped = runtime.find(id).await.unwrap().unwrap();
+    assert_eq!(stopped.status(), RunnerStatus::Exited);
+    assert!(stopped.could_not_register());
+    // Stopped for good: its restart policy does not start it again.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(status(&runtime, id).await, RunnerStatus::Exited);
 }
 
 #[tokio::test]

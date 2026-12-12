@@ -4,8 +4,12 @@
 //! This is the one place that knows which adapters there are. Another
 //! runner image (Gitea's, Forgejo's) is added to [`images`]; another
 //! engine, to [`runtime`].
+//!
+//! Run as `git-runner-swarm healthcheck`, it serves nothing: it asks the
+//! panel already serving whether it is up, and exits saying so.
 
 mod config;
+mod healthcheck;
 
 use std::error::Error;
 use std::io::IsTerminal;
@@ -23,8 +27,55 @@ use tracing_subscriber::EnvFilter;
 
 use crate::config::{Config, RuntimeKind};
 
+/// What the panel is run to do, as its one argument says.
+enum Command {
+    /// Serve the panel: what it does given no argument.
+    Serve,
+    /// Ask the panel that serves whether it is up.
+    Healthcheck,
+}
+
+impl Command {
+    fn from_arguments(mut arguments: impl Iterator<Item = String>) -> Result<Self, String> {
+        match (arguments.next().as_deref(), arguments.next()) {
+            (None, _) => Ok(Command::Serve),
+            (Some("healthcheck"), None) => Ok(Command::Healthcheck),
+            (Some(other), _) => Err(format!(
+                "`{other}` is not something the panel does: it serves when given no argument, and checks the one serving when given `healthcheck`"
+            )),
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
+    match Command::from_arguments(std::env::args().skip(1)) {
+        Ok(Command::Serve) => serve().await,
+        Ok(Command::Healthcheck) => check().await,
+        Err(unknown) => {
+            eprintln!("{unknown}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Asks the panel serving with this configuration whether it is up, and
+/// says why when it is not, where `docker inspect` shows it.
+async fn check() -> ExitCode {
+    let checked = match Config::from_lookup(|name| std::env::var(name).ok()) {
+        Ok(config) => healthcheck::check(config.listen).await,
+        Err(error) => Err(error.to_string()),
+    };
+    match checked {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(reason) => {
+            eprintln!("{reason}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn serve() -> ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(log_filter())
         // Colours for a person at a terminal, plain text for `docker logs`.
@@ -59,8 +110,18 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let config = Config::from_lookup(|name| std::env::var(name).ok())?;
 
     let service = Arc::new(RunnerService::new(runtime(&config).await?, images(&config)));
-    let router =
-        swarm_http::router(service, config.web_dir.as_deref()).layer(TraceLayer::new_for_http());
+    let router = swarm_http::router(
+        service,
+        config.web_dir.as_deref(),
+        config.allowed_hosts.clone(),
+    )
+    .layer(TraceLayer::new_for_http());
+    if !config.allowed_hosts.is_empty() {
+        tracing::info!(
+            names = %config.allowed_hosts,
+            "the panel is served as these names, besides localhost and IP addresses"
+        );
+    }
 
     let listener = TcpListener::bind(config.listen).await?;
     tracing::info!(address = %listener.local_addr()?, "serving the panel");

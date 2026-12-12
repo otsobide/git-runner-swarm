@@ -31,6 +31,12 @@ export interface Runner {
   image: string
   status: RunnerStatus
   exit_code: number | null
+  /**
+   * Whether it last exited because it could not register: its token was
+   * refused, or GitHub could not be reached. It is then stopped, not
+   * restarted.
+   */
+  registration_failed: boolean
   /** Seconds since the Unix epoch. */
   created_at: number
 }
@@ -112,8 +118,10 @@ export function statusText(runner: Runner): string {
     case 'running':
       return 'Running'
     case 'restarting':
+      if (runner.registration_failed) return 'Could not register'
       return code !== null && code !== 0 ? `Restarting after exiting with ${code}` : 'Restarting'
     case 'exited':
+      if (runner.registration_failed) return 'Could not register'
       if (code !== null && code !== 0) return `Failed, exited with ${code}`
       return runner.lifecycle === 'ephemeral' ? 'Done with its job' : 'Stopped'
     case 'created':

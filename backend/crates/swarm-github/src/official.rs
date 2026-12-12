@@ -22,10 +22,20 @@ pub struct GitHubOfficialImage {
 /// has likely expired by then. `--replace`, so a runner recreated under a
 /// name GitHub still lists, offline, takes that runner's place.
 ///
+/// A runner that cannot register exits with 78,
+/// [`Runner::UNREGISTERED_EXIT_CODE`], whatever `config.sh` exited with:
+/// the panel stops such a runner rather than have it restarted, to be
+/// refused again, for ever. Asked to stop while it registers, the script
+/// waits for what registering comes to, so its exit says whether the
+/// runner registered even then: 78 if it could not, 0 if it did, without
+/// running it.
+///
 /// The token is unset before the runner runs, so the jobs it runs, which
 /// inherit its environment, do not see it. `exec`, so the runner is the
 /// process `docker stop` signals, and stops cleanly: the image sets
 /// `RUNNER_MANUALLY_TRAP_SIG` for `run.sh` to pass the signal on.
+///
+/// [`Runner::UNREGISTERED_EXIT_CODE`]: swarm_domain::Runner::UNREGISTERED_EXIT_CODE
 pub const SCRIPT: &str = r#"set -eu
 if [ ! -f .runner ]; then
   set -- --unattended --replace --work _work \
@@ -36,7 +46,17 @@ if [ ! -f .runner ]; then
   if [ "${RUNNER_EPHEMERAL:-false}" = true ]; then
     set -- "$@" --ephemeral
   fi
-  ./config.sh "$@"
+  stopped=false
+  trap 'stopped=true' TERM
+  if ! ./config.sh "$@"; then
+    echo "The runner could not register, and is stopped rather than restarted." >&2
+    echo "Start it to try again while its token lasts, or delete it and create it again with a new token." >&2
+    exit 78
+  fi
+  trap - TERM
+  if [ "$stopped" = true ]; then
+    exit 0
+  fi
 fi
 unset RUNNER_TOKEN
 exec ./run.sh

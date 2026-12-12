@@ -285,16 +285,29 @@ impl RunnerService {
     /// Deletes a runner: removes its container, stopping it first if it
     /// runs.
     ///
-    /// Its forge keeps listing it, offline, until it drops runners offline
-    /// for long enough (GitHub: a day for an ephemeral runner, two weeks
-    /// for another), as removing a registration takes a credential of the
-    /// forge's the panel is not given.
+    /// With an account on the runner's forge, the forge is then told to
+    /// forget it. If it cannot be told, the runner is deleted all the
+    /// same, and the panel says so in its log: deleting a runner must
+    /// never wait on its forge. Without an account, the forge keeps
+    /// listing the runner, offline, until it drops runners offline for
+    /// long enough (GitHub: a day for an ephemeral runner, two weeks for
+    /// another).
     ///
     /// # Errors
     ///
     /// When there is no such runner, or the runtime fails to remove it.
     pub async fn delete(&self, id: RunnerId) -> Result<(), RunnerError> {
+        // What its forge knows it by, read before it is gone. A panel
+        // with no account has no forge to tell, and nothing to read.
+        let runner = if self.accounts.is_empty() {
+            None
+        } else {
+            self.runtime.find(id).await?
+        };
         self.runtime.remove(id).await?;
+        if let Some(runner) = runner {
+            self.forget_on_its_forge(runner.definition()).await;
+        }
         Ok(())
     }
 
@@ -337,6 +350,44 @@ impl RunnerService {
             }
         }
         self.runtime.list().await
+    }
+
+    /// Has a deleted runner's forge forget it, if the panel has an account
+    /// there. Failing to is logged, and nothing more: the runner is gone
+    /// either way.
+    ///
+    /// The forge knows a runner by its name in its scope. While a runner
+    /// is being replaced, two of the panel's go by one name there, and
+    /// what the forge lists under it is the one that is left: it is not
+    /// to be forgotten for the other's sake.
+    async fn forget_on_its_forge(&self, deleted: &RunnerDefinition) {
+        let Some(account) = self.account_for(deleted.forge(), deleted.scope()) else {
+            return;
+        };
+        let (name, scope) = (deleted.name(), deleted.scope());
+        let namesake = match self.runtime.list().await {
+            Ok(runners) => runners
+                .iter()
+                .any(|runner| runner.definition().conflicts_with(deleted)),
+            Err(error) => {
+                tracing::warn!(
+                    runner = %name,
+                    %scope,
+                    "deleted the runner, but left it listed on its forge, unable to check no other runner goes by its name: {error}"
+                );
+                return;
+            }
+        };
+        if namesake {
+            return;
+        }
+        if let Err(error) = account.remove_runner(scope, name).await {
+            tracing::warn!(
+                runner = %name,
+                %scope,
+                "deleted the runner, but its forge still lists it: {error}"
+            );
+        }
     }
 
     /// The account the panel has on the forge `scope` is served by, if it
@@ -924,6 +975,73 @@ mod tests {
         service(&runtime).delete(runner.id()).await.unwrap();
 
         assert_eq!(runtime.runner(runner.id()), None);
+    }
+
+    #[tokio::test]
+    async fn has_a_deleted_runners_forge_forget_it() {
+        let runner = existing("https://github.com/otsobide/mindweaver", "builder");
+        let runtime = Arc::new(FakeRuntime::holding([runner.clone()]));
+        let (service, account) = service_with_account(&runtime);
+
+        service.delete(runner.id()).await.unwrap();
+
+        assert_eq!(runtime.runner(runner.id()), None);
+        assert_eq!(
+            account.removed(),
+            [(
+                runner.definition().scope().clone(),
+                runner.definition().name().clone()
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn deletes_a_runner_whose_forge_cannot_be_told() {
+        let runner = existing("https://github.com/otsobide/mindweaver", "builder");
+        let runtime = Arc::new(FakeRuntime::holding([runner.clone()]));
+        let (service, account) = service_with_account(&runtime);
+        account.fail();
+
+        let deleted = service.delete(runner.id()).await;
+
+        assert!(deleted.is_ok());
+        assert_eq!(runtime.runner(runner.id()), None);
+    }
+
+    #[tokio::test]
+    async fn tells_a_forge_nothing_of_a_runner_that_was_not_there_to_delete() {
+        let runtime = Arc::new(FakeRuntime::default());
+        let (service, account) = service_with_account(&runtime);
+
+        let deleted = service.delete(RunnerId::generate()).await;
+
+        assert!(matches!(deleted, Err(RunnerError::NotFound(_))));
+        assert!(account.removed().is_empty());
+    }
+
+    #[tokio::test]
+    async fn tells_an_account_nothing_of_a_deleted_runner_served_elsewhere() {
+        let runner = existing("https://ghe.example.com/otsobide/mindweaver", "builder");
+        let runtime = Arc::new(FakeRuntime::holding([runner.clone()]));
+        let (service, account) = service_with_account(&runtime);
+
+        service.delete(runner.id()).await.unwrap();
+
+        assert_eq!(runtime.runner(runner.id()), None);
+        assert!(account.removed().is_empty());
+    }
+
+    #[tokio::test]
+    async fn leaves_the_forge_the_runner_another_of_the_panels_goes_by_the_name_of() {
+        let finished = existing("https://github.com/otsobide/mindweaver", "builder");
+        let replacement = existing("https://github.com/otsobide/mindweaver", "builder");
+        let runtime = Arc::new(FakeRuntime::holding([finished.clone(), replacement]));
+        let (service, account) = service_with_account(&runtime);
+
+        service.delete(finished.id()).await.unwrap();
+
+        assert_eq!(runtime.runner(finished.id()), None);
+        assert!(account.removed().is_empty());
     }
 
     #[tokio::test]

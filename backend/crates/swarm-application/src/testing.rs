@@ -235,6 +235,7 @@ impl RunnerRuntime for FakeRuntime {
 pub(crate) struct FakeAccount {
     address: ForgeAddress,
     tokens_asked_for: Mutex<Vec<RunnerScope>>,
+    removed: Mutex<Vec<(RunnerScope, RunnerName)>>,
     failing: Mutex<bool>,
 }
 
@@ -243,6 +244,7 @@ impl Default for FakeAccount {
         Self {
             address: ForgeAddress::parse("https://github.com").unwrap(),
             tokens_asked_for: Mutex::default(),
+            removed: Mutex::default(),
             failing: Mutex::default(),
         }
     }
@@ -257,6 +259,11 @@ impl FakeAccount {
     /// The scopes a registration token was asked for, in order.
     pub(crate) fn tokens_asked_for(&self) -> Vec<RunnerScope> {
         self.tokens_asked_for.lock().unwrap().clone()
+    }
+
+    /// The runners the forge was told to forget, in order.
+    pub(crate) fn removed(&self) -> Vec<(RunnerScope, RunnerName)> {
+        self.removed.lock().unwrap().clone()
     }
 
     fn reached(&self) -> Result<(), ForgeError> {
@@ -294,9 +301,14 @@ impl ForgeAccount for FakeAccount {
 
     async fn remove_runner(
         &self,
-        _scope: &RunnerScope,
-        _name: &RunnerName,
+        scope: &RunnerScope,
+        name: &RunnerName,
     ) -> Result<(), ForgeError> {
-        self.reached()
+        self.reached()?;
+        self.removed
+            .lock()
+            .unwrap()
+            .push((scope.clone(), name.clone()));
+        Ok(())
     }
 }

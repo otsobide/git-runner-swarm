@@ -836,6 +836,7 @@ dependencies = [
  "swarm-memory",
  "thiserror",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

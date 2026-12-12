@@ -1,5 +1,6 @@
 import { GatewayError, type RunnersGateway } from '../core/gateway'
 import {
+  type ForgeAccount,
   LOG_LINES,
   type LogLine,
   type NewRunner,
@@ -57,8 +58,8 @@ export function httpGateway(
 
     createRunner(newRunner: NewRunner) {
       // What was left blank is left out, for the API's default.
-      const { image, cpus, memory, ...rest } = newRunner
-      const body = { ...rest, ...given({ cpus, memory, image }) }
+      const { image, cpus, memory, token, ...rest } = newRunner
+      const body = { ...rest, ...given({ token, cpus, memory, image }) }
       return request<Runner>('/runners', { method: 'POST', body: JSON.stringify(body) })
     },
 
@@ -77,6 +78,10 @@ export function httpGateway(
     async runnerLogs(id, lines = LOG_LINES) {
       const answer = await request<{ lines: LogLine[] }>(`${runner(id)}/logs?lines=${lines}`)
       return answer.lines
+    },
+
+    listForges() {
+      return request<ForgeAccount[]>('/forges')
     },
   }
 }

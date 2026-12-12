@@ -41,6 +41,8 @@ function expectRunner(value: Runner) {
       'exit_code',
       'registration_failed',
       'created_at',
+      'replace',
+      'github',
     ].sort(),
   )
   expect(value.id).toMatch(/^[0-9a-f-]{36}$/)
@@ -57,6 +59,12 @@ function expectRunner(value: Runner) {
   expect(value.exit_code === null || Number.isInteger(value.exit_code)).toBe(true)
   expect(typeof value.registration_failed).toBe('boolean')
   expect(Number.isInteger(value.created_at)).toBe(true)
+  expect(typeof value.replace).toBe('boolean')
+  if (value.github !== null) {
+    expect(Object.keys(value.github).sort()).toEqual(['busy', 'status'])
+    expect(['online', 'offline', 'unregistered']).toContain(value.github.status)
+    expect(typeof value.github.busy).toBe('boolean')
+  }
 }
 
 function expectImage(value: RunnerImage) {
@@ -180,5 +188,31 @@ describe.skipIf(api === undefined)('httpGateway against the API', () => {
 
   it('fails with not found for a runner that is not there', async () => {
     await expect(gateway.stopRunner('67e55044-10b1-426f-9247-bb680e5fe0c8')).rejects.toMatchObject({ status: 404 })
+  })
+
+  it('says whether the panel has an account on each forge, in the shape the panel reads', async () => {
+    const forges = await gateway.listForges()
+
+    expect(forges.map((forge) => forge.forge)).toEqual(['github'])
+    for (const forge of forges) {
+      expect(Object.keys(forge).sort()).toEqual(['account', 'forge'])
+      expect(typeof forge.account).toBe('boolean')
+    }
+  })
+
+  it('takes a runner without a token only with an account, blaming the token without one', async () => {
+    const account = (await gateway.listForges()).some((forge) => forge.forge === 'github' && forge.account)
+
+    const asked = create('tokenless', { token: '' })
+
+    if (account) {
+      expectRunner(await asked)
+    } else {
+      await expect(asked).rejects.toMatchObject({ status: 422, field: 'registration token' })
+    }
+  })
+
+  it('fails with the replacement to blame for a runner that takes job after job asked to be replaced', async () => {
+    await expect(create('never-done', { replace: true })).rejects.toMatchObject({ status: 422, field: 'replacement' })
   })
 })

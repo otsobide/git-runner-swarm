@@ -39,6 +39,28 @@ export interface Runner {
   registration_failed: boolean
   /** Seconds since the Unix epoch. */
   created_at: number
+  /** Whether it is replaced by a new runner once it has finished its job. */
+  replace: boolean
+  /**
+   * What GitHub says of it; `null` when the panel has no account on
+   * GitHub, or could not ask it.
+   */
+  github: GitHubView | null
+}
+
+/** What GitHub says of a runner, which is not what its container does. */
+export interface GitHubView {
+  /** Connected to GitHub, registered but not connected, or not listed at all. */
+  status: 'online' | 'offline' | 'unregistered'
+  /** Whether GitHub has it running a job. */
+  busy: boolean
+}
+
+/** A forge runners can be made for, and whether the panel has an account on it. */
+export interface ForgeAccount {
+  forge: Forge
+  /** Whether the panel can ask it for registration tokens, so a runner needs none given. */
+  account: boolean
 }
 
 /** One line a runner logged, without its line break, as the API answers it. */
@@ -63,7 +85,8 @@ export interface RunnerImage {
 export interface NewRunner {
   url: string
   name: string
-  token: string
+  /** Left out or blank, the panel asks GitHub for one, which takes an account there. */
+  token?: string
   labels: string[]
   lifecycle: Lifecycle
   /** The most CPUs it may use, `1.5`; no limit when left out. */
@@ -76,6 +99,8 @@ export interface NewRunner {
   host_gpu?: boolean
   /** The key of the image; the forge's default when left out. */
   image?: string
+  /** Whether it is replaced by a new runner after each job; not when left out. */
+  replace?: boolean
 }
 
 /** Which runners to list. A criterion left empty narrows nothing. */
@@ -266,4 +291,21 @@ export function limitsText(runner: Runner): string | null {
     runner.memory === null ? null : `${memoryText(runner.memory)} of memory`,
   ].filter((limit) => limit !== null)
   return limits.length === 0 ? null : `Up to ${limits.join(' and ')}`
+}
+
+/**
+ * What GitHub says of a runner, in a few words; `null` when the panel
+ * does not know: it has no account on GitHub, or could not ask.
+ */
+export function githubText(runner: Runner): string | null {
+  switch (runner.github?.status) {
+    case undefined:
+      return null
+    case 'online':
+      return runner.github.busy ? 'Busy on GitHub' : 'Idle on GitHub'
+    case 'offline':
+      return 'Offline on GitHub'
+    case 'unregistered':
+      return 'Not registered on GitHub'
+  }
 }

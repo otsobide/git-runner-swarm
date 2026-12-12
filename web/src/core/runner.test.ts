@@ -5,6 +5,7 @@ import {
   canStop,
   cpusText,
   createdAgo,
+  githubText,
   groupByOwner,
   healthOf,
   isFiltering,
@@ -39,6 +40,8 @@ function runner(overrides: Partial<Runner> = {}): Runner {
     exit_code: null,
     registration_failed: false,
     created_at: 1_700_000_000,
+    replace: false,
+    github: null,
     ...overrides,
   }
 }
@@ -200,5 +203,18 @@ describe('what a runner may use of its host', () => {
     expect(limitsText(runner({ cpus: '0.5' }))).toBe('Up to 0.5 CPUs')
     expect(limitsText(runner({ memory: '512m' }))).toBe('Up to 512 MiB of memory')
     expect(limitsText(runner())).toBeNull()
+  })
+})
+
+describe('githubText', () => {
+  it('says what GitHub says of a runner, in words', () => {
+    expect(githubText(runner({ github: { status: 'online', busy: false } }))).toBe('Idle on GitHub')
+    expect(githubText(runner({ github: { status: 'online', busy: true } }))).toBe('Busy on GitHub')
+    expect(githubText(runner({ github: { status: 'offline', busy: false } }))).toBe('Offline on GitHub')
+    expect(githubText(runner({ github: { status: 'unregistered', busy: false } }))).toBe('Not registered on GitHub')
+  })
+
+  it('says nothing when the panel does not know what GitHub says', () => {
+    expect(githubText(runner({ github: null }))).toBeNull()
   })
 })

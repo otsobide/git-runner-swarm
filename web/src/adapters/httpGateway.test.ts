@@ -147,4 +147,27 @@ describe('httpGateway', () => {
 
     await expect(api.listImages()).rejects.toMatchObject({ status: null })
   })
+
+
+  it('leaves the token out when none was given, for the panel to ask GitHub for one', async () => {
+    const { gateway: api, calls } = gateway(() => json({ id: '1' }, 201))
+    const { token: _token, ...withoutToken } = newRunner
+
+    await api.createRunner({ ...newRunner, token: '  ' })
+    await api.createRunner(withoutToken)
+    await api.createRunner({ ...withoutToken, lifecycle: 'ephemeral', replace: true })
+
+    expect(calls[0]?.body).toEqual(withoutToken)
+    expect(calls[1]?.body).toEqual(withoutToken)
+    expect(calls[2]?.body).toEqual({ ...withoutToken, lifecycle: 'ephemeral', replace: true })
+  })
+
+  it('asks whether the panel has an account on each forge', async () => {
+    const { gateway: api, calls } = gateway(() => json([{ forge: 'github', account: true }]))
+
+    const forges = await api.listForges()
+
+    expect(calls[0]).toMatchObject({ url: '/api/forges', method: 'GET' })
+    expect(forges).toEqual([{ forge: 'github', account: true }])
+  })
 })

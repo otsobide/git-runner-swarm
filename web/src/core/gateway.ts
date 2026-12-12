@@ -1,4 +1,4 @@
-import type { LogLine, NewRunner, Runner, RunnerFilters, RunnerImage } from './runner'
+import type { ForgeAccount, LogLine, NewRunner, Runner, RunnerFilters, RunnerImage } from './runner'
 
 /**
  * Where the panel gets runners from, and sends what is done to them: the
@@ -14,6 +14,8 @@ export interface RunnersGateway {
   deleteRunner(id: string): Promise<void>
   /** The latest lines a runner logged, oldest first, `lines` of them at most. */
   runnerLogs(id: string, lines?: number): Promise<LogLine[]>
+  /** The forges runners can be made for, and whether the panel has an account on each. */
+  listForges(): Promise<ForgeAccount[]>
 }
 
 /**

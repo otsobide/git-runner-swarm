@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
-import { type Health, healthOf, type Runner, statusText, summarize } from '../core/runner'
+import { type Health, healthOf, isBusy, type Runner, statusText, summarize } from '../core/runner'
 import StatusLamp from './StatusLamp.vue'
 
 const props = defineProps<{ runners: Runner[] }>()
@@ -16,9 +16,17 @@ const lamps = computed(() =>
     .sort((a, b) => order.indexOf(a.health) - order.indexOf(b.health)),
 )
 
+/** How many runners are running a job: said beside the running ones, of which they are some. */
+const busy = computed(() => props.runners.filter(isBusy).length)
+
 const counts = computed(() => {
   const counts = summarize(props.runners)
-  return order.filter((health) => counts[health] > 0).map((health) => `${counts[health]} ${words[health]}`)
+  return order
+    .filter((health) => counts[health] > 0)
+    .map((health) => {
+      const count = `${counts[health]} ${words[health]}`
+      return health === 'up' && busy.value > 0 ? `${count} (${busy.value} on a job)` : count
+    })
 })
 </script>
 

@@ -60,8 +60,19 @@ function expectRunner(value: Runner) {
 }
 
 function expectImage(value: RunnerImage) {
-  expect(Object.keys(value).sort()).toEqual(['description', 'forge', 'image', 'key'])
-  expect(Object.values(value).every((field) => typeof field === 'string')).toBe(true)
+  expect(Object.keys(value).sort()).toEqual(['description', 'forge', 'image', 'key', 'present', 'pull'])
+  for (const field of ['description', 'forge', 'image', 'key'] as const) expect(typeof value[field]).toBe('string')
+  expect(typeof value.present).toBe('boolean')
+  const pull = value.pull
+  if (pull === null) return
+  if (pull.status === 'pulling') {
+    expect(Object.keys(pull).sort()).toEqual(['progress', 'status'])
+    expect(pull.progress === null || (Number.isInteger(pull.progress) && pull.progress >= 0 && pull.progress <= 100)).toBe(true)
+  } else {
+    expect(pull.status).toBe('failed')
+    expect(Object.keys(pull).sort()).toEqual(['error', 'status'])
+    expect(typeof pull.error).toBe('string')
+  }
 }
 
 describe.skipIf(api === undefined)('httpGateway against the API', () => {
@@ -180,5 +191,11 @@ describe.skipIf(api === undefined)('httpGateway against the API', () => {
 
   it('fails with not found for a runner that is not there', async () => {
     await expect(gateway.stopRunner('67e55044-10b1-426f-9247-bb680e5fe0c8')).rejects.toMatchObject({ status: 404 })
+  })
+
+  // No image the panel does have is pulled here: on a real Docker, that
+  // would fetch gigabytes, and move the image runners are created from.
+  it('fails with not found for the pull of an image the panel does not have', async () => {
+    await expect(gateway.pullImage('contract-no-such-image')).rejects.toMatchObject({ status: 404, field: null })
   })
 })

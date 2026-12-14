@@ -78,6 +78,10 @@ export function httpGateway(
       const answer = await request<{ lines: LogLine[] }>(`${runner(id)}/logs?lines=${lines}`)
       return answer.lines
     },
+
+    pullImage(key) {
+      return request<RunnerImage>(`/images/${encodeURIComponent(key)}/pull`, { method: 'POST' })
+    },
   }
 }
 

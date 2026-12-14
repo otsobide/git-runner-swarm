@@ -14,6 +14,12 @@ export interface RunnersGateway {
   deleteRunner(id: string): Promise<void>
   /** The latest lines a runner logged, oldest first, `lines` of them at most. */
   runnerLogs(id: string, lines?: number): Promise<LogLine[]>
+  /**
+   * Has an image pulled, whether or not Docker has it, and answers the
+   * image as its pull begins. The pull goes on after the answer:
+   * `listImages` says how it is doing.
+   */
+  pullImage(key: string): Promise<RunnerImage>
 }
 
 /**

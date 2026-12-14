@@ -1,4 +1,4 @@
-import { GatewayError, type RunnersGateway } from '../core/gateway'
+import { GatewayError, type LogFollower, type LogFollowing, type RunnersGateway } from '../core/gateway'
 import { LOG_LINES, type LogLine, type NewRunner, type Runner, type RunnerFilters, type RunnerImage } from '../core/runner'
 
 /** A runner as the API would answer it, with whatever differs given. */
@@ -47,6 +47,13 @@ export class FakeGateway implements RunnersGateway {
   failWith: GatewayError | null = null
   /** What each runner has logged, by its id. */
   logs: Record<string, LogLine[]> = {}
+  /**
+   * Whether a log can be followed: when not, following one never begins,
+   * as behind a proxy that holds the lines back.
+   */
+  followsLogs = true
+  /** Who follows each runner's log, by the runner's id. */
+  private followers = new Map<string, LogFollower>()
 
   constructor(runners: Runner[] = []) {
     this.runners = runners
@@ -107,6 +114,69 @@ export class FakeGateway implements RunnersGateway {
     this.record(`logs ${id}`)
     if (!this.runners.some((runner) => runner.id === id)) throw new GatewayError(`there is no runner ${id}`, 404, null)
     return (this.logs[id] ?? []).slice(-lines).map((line) => ({ ...line }))
+  }
+
+  /**
+   * Follows a runner's log, a moment after it is asked, as a stream
+   * would: its latest lines, or those after `from.after`, each line's
+   * cursor its place in the runner's log, then the lines `log` has it
+   * log. `failWith` makes the log unavailable.
+   */
+  followRunnerLogs(id: string, from: LogFollowing, follower: LogFollower): () => void {
+    this.calls.push(`follow ${id}${from.after ? ` after ${from.after}` : ''}`)
+    const failure = this.failWith
+    this.failWith = null
+    let following = true
+    void Promise.resolve().then(() => {
+      if (!following || !this.followsLogs) return
+      if (failure !== null || !this.runners.some((runner) => runner.id === id)) {
+        following = false
+        follower.onUnavailable()
+        return
+      }
+      this.followers.set(id, follower)
+      follower.onReady()
+      const lines = this.logs[id] ?? []
+      const first = from.after ? Number(from.after) + 1 : Math.max(0, lines.length - from.lines)
+      lines.slice(first).forEach((line, index) => follower.onLine({ ...line }, String(first + index)))
+    })
+    return () => {
+      following = false
+      if (this.followers.get(id) === follower) this.followers.delete(id)
+    }
+  }
+
+  runnerLogDownloadUrl(id: string): string {
+    return `/fake/runners/${id}/logs/download`
+  }
+
+  /** Has a runner log `line`, given at once to whoever follows its log. */
+  log(id: string, line: LogLine): void {
+    const lines = (this.logs[id] ??= [])
+    lines.push(line)
+    this.followers.get(id)?.onLine({ ...line }, String(lines.length - 1))
+  }
+
+  /** Ends the log followed of a runner, as the runner stopping does. */
+  endLog(id: string): void {
+    const follower = this.followers.get(id)
+    this.followers.delete(id)
+    follower?.onEnded()
+  }
+
+  /** Drops the connection a runner's log is followed over, which the gateway then makes again. */
+  dropLog(id: string): void {
+    this.followers.get(id)?.onInterrupted()
+  }
+
+  /** Makes again the connection a runner's log is followed over. */
+  reconnectLog(id: string): void {
+    this.followers.get(id)?.onReady()
+  }
+
+  /** Whether anyone follows a runner's log. */
+  isFollowing(id: string): boolean {
+    return this.followers.has(id)
   }
 
   private record(call: string) {

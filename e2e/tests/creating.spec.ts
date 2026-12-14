@@ -94,7 +94,7 @@ test('gives a runner’s jobs this host’s Docker only when asked', async ({ pa
   await form.getByLabel('Repository or owner URL').fill(`https://github.com/${owner.mine}/mindweaver`)
   await form.getByLabel('Registration token').fill('E2E-TOKEN')
   await form.getByLabel('Name', { exact: true }).fill('image-builder')
-  await form.getByRole('checkbox', { name: /this host’s Docker/ }).check()
+  await form.getByRole('radio', { name: /This host’s Docker/ }).check()
   await form.getByRole('button', { name: 'Create runner' }).click()
   await createRunner(request, { url: `https://github.com/${owner.mine}/mindweaver`, name: 'isolated' })
 

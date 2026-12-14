@@ -146,27 +146,29 @@ export const sampleImages = [
 /** A panel left to its defaults has no account on GitHub. */
 export const sampleForges = [{ forge: 'github', account: false }]
 
-/** What gpu-1 has logged: registering, connecting, and two jobs. */
-export const sampleLog = [
-  '',
-  '# Authentication',
-  '',
-  '√ Connected to GitHub',
-  '',
-  '# Runner Registration',
-  '',
-  '√ Runner successfully added',
-  '',
-  '# Runner settings',
-  '',
-  '√ Settings Saved.',
-  '',
-  '√ Connected to GitHub',
-  '',
-  "Current runner version: '2.338.2'",
-  '2026-11-07 07:07:20Z: Listening for Jobs',
-  '2026-11-07 09:12:41Z: Running job: train (3.12)',
-  '2026-11-07 09:31:05Z: Job train (3.12) completed with result: Succeeded',
-  '2026-11-08 16:02:17Z: Running job: evaluate',
-  '2026-11-08 16:09:52Z: Job evaluate completed with result: Succeeded',
-].map((text) => ({ stream: 'stdout', text }))
+/** What gpu-1 has logged: registering, connecting, and two jobs, each line when Docker logged it. */
+export const sampleLog = (
+  [
+    ['2026-11-07T07:07:14.201Z', ''],
+    ['2026-11-07T07:07:14.201Z', '# Authentication'],
+    ['2026-11-07T07:07:14.202Z', ''],
+    ['2026-11-07T07:07:15.884Z', '√ Connected to GitHub'],
+    ['2026-11-07T07:07:15.884Z', ''],
+    ['2026-11-07T07:07:15.885Z', '# Runner Registration'],
+    ['2026-11-07T07:07:15.885Z', ''],
+    ['2026-11-07T07:07:17.410Z', '√ Runner successfully added'],
+    ['2026-11-07T07:07:17.410Z', ''],
+    ['2026-11-07T07:07:17.411Z', '# Runner settings'],
+    ['2026-11-07T07:07:17.411Z', ''],
+    ['2026-11-07T07:07:17.593Z', '√ Settings Saved.'],
+    ['2026-11-07T07:07:17.593Z', ''],
+    ['2026-11-07T07:07:19.977Z', '√ Connected to GitHub'],
+    ['2026-11-07T07:07:19.977Z', ''],
+    ['2026-11-07T07:07:20.315Z', "Current runner version: '2.338.2'"],
+    ['2026-11-07T07:07:20.318Z', '2026-11-07 07:07:20Z: Listening for Jobs'],
+    ['2026-11-07T09:12:41.062Z', '2026-11-07 09:12:41Z: Running job: train (3.12)'],
+    ['2026-11-07T09:31:05.740Z', '2026-11-07 09:31:05Z: Job train (3.12) completed with result: Succeeded'],
+    ['2026-11-08T16:02:17.129Z', '2026-11-08 16:02:17Z: Running job: evaluate'],
+    ['2026-11-08T16:09:52.466Z', '2026-11-08 16:09:52Z: Job evaluate completed with result: Succeeded'],
+  ] as const
+).map(([time, text]) => ({ stream: 'stdout', text, time }))

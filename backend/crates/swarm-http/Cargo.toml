@@ -11,6 +11,7 @@ swarm-application.workspace = true
 swarm-domain.workspace = true
 
 axum.workspace = true
+futures-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # To pull an image in a task of its own, which outlives the request that
@@ -26,6 +27,7 @@ swarm-memory.workspace = true
 
 async-trait.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["sync"] }
 tower.workspace = true
 
 [lints]

@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App.vue'
 import { GatewayError } from './core/gateway'
 import Entrance from './Entrance.vue'
+import { REFOLLOW_EVERY_MS } from './state/useRunnerLogs'
 import { IMAGE_POLL_EVERY_MS, POLL_EVERY_MS } from './state/useRunners'
 import { aRunner, FakeGateway } from './testing/fakeGateway'
 
@@ -301,16 +302,18 @@ describe('the panel', () => {
     expect(document.activeElement?.textContent?.trim()).toBe('New runner')
   })
 
-  it('opens a runner’s logs from its row, and hands focus back when they close', async () => {
+  it('opens a runner’s logs from its row, following them, and hands focus back when they close', async () => {
     const gateway = fleet()
     const builder = gateway.runners.find((runner) => runner.name === 'builder')!
-    gateway.logs[builder.id] = [{ stream: 'stdout', text: 'Listening for Jobs' }]
+    gateway.logs[builder.id] = [{ stream: 'stdout', text: 'Listening for Jobs', time: null }]
     const wrapper = await open(gateway)
 
     await clickButton(wrapper, 'Logs', rowOf(wrapper, 'builder'))
     const dialog = wrapper.find('[role="dialog"]')
     expect(dialog.find('h2').text()).toBe('Logs of builder')
-    expect(dialog.find('pre').text()).toBe('Listening for Jobs')
+    await vi.waitFor(() => expect(dialog.find('pre').text()).toBe('Listening for Jobs'))
+    gateway.log(builder.id, { stream: 'stdout', text: 'Running job: build', time: null })
+    await vi.waitFor(() => expect(dialog.find('pre').text()).toBe('Listening for Jobs\nRunning job: build'))
 
     await dialog.trigger('keydown', { key: 'Escape' })
     await flushPromises()
@@ -363,6 +366,32 @@ describe('the panel', () => {
 
       await vi.advanceTimersByTimeAsync(POLL_EVERY_MS)
       expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    })
+
+    it('follows a runner’s open logs again once it is started again, from where they got to', async () => {
+      const gateway = fleet()
+      const builder = gateway.runners.find((runner) => runner.name === 'builder')!
+      gateway.logs[builder.id] = [{ stream: 'stdout', text: 'Listening for Jobs', time: null }]
+      const wrapper = await open(gateway)
+      await clickButton(wrapper, 'Logs', rowOf(wrapper, 'builder'))
+      const follows = () => gateway.calls.filter((call) => call.startsWith('follow'))
+
+      gateway.log(builder.id, { stream: 'stdout', text: 'Runner stopped', time: null })
+      Object.assign(builder, { status: 'exited', exit_code: 0 })
+      await vi.advanceTimersByTimeAsync(POLL_EVERY_MS)
+      gateway.endLog(builder.id)
+      await vi.advanceTimersByTimeAsync(2 * REFOLLOW_EVERY_MS)
+      expect(follows()).toHaveLength(1)
+      expect(wrapper.find('[role="dialog"] [role="status"]').text()).toContain('The runner has stopped.')
+
+      Object.assign(builder, { status: 'running', exit_code: null })
+      gateway.logs[builder.id]!.push({ stream: 'stdout', text: 'Listening for Jobs again', time: null })
+      await vi.advanceTimersByTimeAsync(POLL_EVERY_MS + REFOLLOW_EVERY_MS)
+
+      expect(follows()).toEqual([`follow ${builder.id}`, `follow ${builder.id} after 1`])
+      expect(wrapper.find('[role="dialog"] pre').text()).toBe(
+        'Listening for Jobs\nRunner stopped\nListening for Jobs again',
+      )
     })
   })
 

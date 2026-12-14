@@ -8,17 +8,19 @@ use std::time::Instant;
 
 use futures_util::future::{join_all, try_join_all};
 use futures_util::lock::Mutex;
+use futures_util::stream::{BoxStream, StreamExt, TryStreamExt};
 use swarm_domain::{
-    EngineAccess, Forge, ForgeAddress, GpuAccess, LogLine, LogTail, RegistrationToken, Replacement,
-    Runner, RunnerDefinition, RunnerFilter, RunnerId, RunnerLabels, RunnerLifecycle, RunnerLimits,
-    RunnerName, RunnerScope, RunnerStatus,
+    EngineAccess, Forge, ForgeAddress, GpuAccess, LogCursor, LogLine, LogTail, RegistrationToken,
+    Replacement, Runner, RunnerDefinition, RunnerFilter, RunnerId, RunnerLabels, RunnerLifecycle,
+    RunnerLimits, RunnerName, RunnerScope, RunnerStatus,
 };
 use thiserror::Error;
 
 use crate::RunnerImages;
+use crate::following::{FollowedLines, followed};
 use crate::forge_view::ForgeViews;
 use crate::ports::{
-    ForgeAccount, ForgeError, RunnerActivity, RunnerImage, RunnerRuntime, RuntimeError,
+    ForgeAccount, ForgeError, LogRead, RunnerActivity, RunnerImage, RunnerRuntime, RuntimeError,
 };
 use crate::pulls::{ImagePullJob, ImageState, Pulls};
 
@@ -403,6 +405,49 @@ impl RunnerService {
         Ok(self.runtime.logs(id, tail).await?)
     }
 
+    /// Follows a runner's log: its latest lines, as many as `tail` says,
+    /// then each line as it is logged, until the runner stops, each with
+    /// where a reader who has it has got to.
+    ///
+    /// Given where a reader got to, `after`, it leaves out every line the
+    /// reader has: a reader whose connection dropped, or who follows a
+    /// runner started again, so picks up where it was, given no line
+    /// twice, and of the lines logged meanwhile the latest `tail`.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such runner, or the runtime cannot read its log;
+    /// a failure once following has begun ends the stream with it.
+    pub async fn follow_logs(
+        &self,
+        id: RunnerId,
+        tail: LogTail,
+        after: Option<LogCursor>,
+    ) -> Result<FollowedLines, RunnerError> {
+        let read = LogRead {
+            tail: Some(tail),
+            since: after.map(LogCursor::time),
+            follow: true,
+        };
+        let lines = self.runtime.stream_logs(id, read).await?;
+        Ok(followed(lines, after))
+    }
+
+    /// Every line a runner has logged that its runtime keeps, oldest
+    /// first, as a stream, so a long log is never held whole.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such runner, or the runtime cannot read its log;
+    /// a failure once reading has begun ends the stream with it.
+    pub async fn whole_log(
+        &self,
+        id: RunnerId,
+    ) -> Result<BoxStream<'static, Result<LogLine, RunnerError>>, RunnerError> {
+        let lines = self.runtime.stream_logs(id, LogRead::default()).await?;
+        Ok(lines.map_err(RunnerError::from).boxed())
+    }
+
     /// Every runner, once none is restarted that could not register.
     ///
     /// A persistent runner is started again whenever it exits, which is
@@ -621,7 +666,7 @@ impl RunnerService {
 mod tests {
     use std::time::{Duration, SystemTime};
 
-    use swarm_domain::{ImageReference, JobName, OwnerName};
+    use swarm_domain::{ImageReference, JobName, LogTime, OwnerName};
 
     use super::*;
     use crate::ports::PullProgress;
@@ -1563,6 +1608,175 @@ mod tests {
             .await;
 
         assert!(matches!(read, Err(RunnerError::NotFound(_))));
+    }
+
+    fn time(value: &str) -> LogTime {
+        LogTime::parse(value).unwrap()
+    }
+
+    /// The text of each line followed, and where its reader got to.
+    async fn followed(lines: FollowedLines) -> Vec<(String, Option<String>)> {
+        lines
+            .map(|line| {
+                let line = line.unwrap();
+                (
+                    line.line.text().to_owned(),
+                    line.cursor.map(|cursor| cursor.to_string()),
+                )
+            })
+            .collect()
+            .await
+    }
+
+    /// A runner that logged a line at 07:07:20, two at 07:07:21 within the
+    /// same nanosecond, one Docker gave no time, and one at 07:07:22.
+    fn logging() -> (Arc<FakeRuntime>, RunnerId) {
+        let runner = existing("https://github.com/otsobide/mindweaver", "builder");
+        let runtime = Arc::new(FakeRuntime::holding([runner.clone()]));
+        runtime.logged_at(
+            runner.id(),
+            [
+                (Some("2026-11-10T07:07:20Z"), "Connected to GitHub"),
+                (Some("2026-11-10T07:07:21Z"), "Listening for Jobs"),
+                (Some("2026-11-10T07:07:21Z"), "Running job: build"),
+                (None, "Error grabbing logs"),
+                (Some("2026-11-10T07:07:22Z"), "Job build completed"),
+            ],
+        );
+        (runtime, runner.id())
+    }
+
+    #[tokio::test]
+    async fn follows_a_runners_log_saying_where_its_reader_got_to_with_each_line() {
+        let (runtime, id) = logging();
+
+        let lines = service(&runtime)
+            .follow_logs(id, LogTail::new(4).unwrap(), None)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            followed(lines).await,
+            [
+                (
+                    "Listening for Jobs".to_owned(),
+                    Some("2026-11-10T07:07:21.000000000Z".to_owned())
+                ),
+                (
+                    "Running job: build".to_owned(),
+                    Some("2026-11-10T07:07:21.000000000Z/2".to_owned())
+                ),
+                ("Error grabbing logs".to_owned(), None),
+                (
+                    "Job build completed".to_owned(),
+                    Some("2026-11-10T07:07:22.000000000Z".to_owned())
+                ),
+            ]
+        );
+        assert_eq!(
+            runtime.reads(),
+            [LogRead {
+                tail: Some(LogTail::new(4).unwrap()),
+                since: None,
+                follow: true,
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn picks_up_after_where_a_reader_got_to_giving_it_no_line_twice() {
+        let (runtime, id) = logging();
+        let service = service(&runtime);
+        let at = time("2026-11-10T07:07:21Z");
+
+        let after_one = service
+            .follow_logs(id, LogTail::default(), Some(LogCursor::new(at)))
+            .await
+            .unwrap();
+        let after_both = service
+            .follow_logs(id, LogTail::default(), Some(LogCursor::new(at).next(at)))
+            .await
+            .unwrap();
+
+        let texts = |lines: Vec<(String, Option<String>)>| -> Vec<String> {
+            lines.into_iter().map(|(text, _)| text).collect()
+        };
+        let after_one = followed(after_one).await;
+        assert_eq!(
+            after_one[0],
+            (
+                "Running job: build".to_owned(),
+                Some("2026-11-10T07:07:21.000000000Z/2".to_owned())
+            )
+        );
+        assert_eq!(
+            texts(after_one),
+            [
+                "Running job: build",
+                "Error grabbing logs",
+                "Job build completed"
+            ]
+        );
+        assert_eq!(
+            texts(followed(after_both).await),
+            ["Error grabbing logs", "Job build completed"]
+        );
+        assert_eq!(runtime.reads()[0].since, Some(at));
+    }
+
+    #[tokio::test]
+    async fn leaves_out_the_lines_before_where_a_reader_got_to_if_the_runtime_does_not() {
+        let (runtime, id) = logging();
+
+        let lines = service(&runtime)
+            .follow_logs(
+                id,
+                LogTail::default(),
+                Some(LogCursor::new(time("2026-11-10T07:07:21.5Z"))),
+            )
+            .await
+            .unwrap();
+
+        let texts: Vec<String> = followed(lines)
+            .await
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect();
+        assert_eq!(texts, ["Error grabbing logs", "Job build completed"]);
+    }
+
+    #[tokio::test]
+    async fn reads_a_runners_whole_log() {
+        let (runtime, id) = logging();
+
+        let lines: Vec<LogLine> = service(&runtime)
+            .whole_log(id)
+            .await
+            .unwrap()
+            .try_collect()
+            .await
+            .unwrap();
+
+        assert_eq!(lines.len(), 5);
+        assert_eq!(lines[0].time(), Some(time("2026-11-10T07:07:20Z")));
+        assert_eq!(runtime.reads(), [LogRead::default()]);
+    }
+
+    #[tokio::test]
+    async fn says_when_there_is_no_runner_to_follow_or_read_the_whole_log_of() {
+        let runtime = Arc::new(FakeRuntime::default());
+        let service = service(&runtime);
+
+        assert!(matches!(
+            service
+                .follow_logs(RunnerId::generate(), LogTail::default(), None)
+                .await,
+            Err(RunnerError::NotFound(_))
+        ));
+        assert!(matches!(
+            service.whole_log(RunnerId::generate()).await,
+            Err(RunnerError::NotFound(_))
+        ));
     }
 
     #[tokio::test]

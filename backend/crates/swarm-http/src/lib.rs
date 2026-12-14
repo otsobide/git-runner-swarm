@@ -7,7 +7,9 @@ mod api;
 mod dto;
 mod error;
 mod hosts;
+mod log_streams;
 mod login;
+mod shutdown;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -19,6 +21,7 @@ use tower_http::services::{ServeDir, ServeFile};
 pub use api::api;
 pub use hosts::AllowedHosts;
 pub use login::Password;
+pub use shutdown::Shutdown;
 
 /// The panel's HTTP server: the API under `/api` and, given the directory
 /// the web panel was built into, the panel at every other path.
@@ -38,6 +41,10 @@ pub use login::Password;
 /// endpoints it comes to have. The web panel's files are answered to
 /// anyone, as the page that asks for the password is one of them. Which
 /// names the request carries is still checked first.
+///
+/// Answers that go on for as long as their client reads them, a runner's
+/// log followed, end when the [`Shutdown`] the router is given as an
+/// extension is asked for.
 pub fn router(
     service: Arc<RunnerService>,
     web: Option<&Path>,

@@ -10,9 +10,9 @@
  */
 import { afterAll, describe, expect, it } from 'vitest'
 
-import { GatewayError } from '../core/gateway'
-import type { NewRunner, Runner, RunnerImage } from '../core/runner'
-import { httpGateway } from './httpGateway'
+import { GatewayError, type LogCursor } from '../core/gateway'
+import type { LogLine, NewRunner, Runner, RunnerImage } from '../core/runner'
+import { type EventSourceLike, httpGateway } from './httpGateway'
 
 declare const process: { env: Record<string, string | undefined> }
 
@@ -91,6 +91,58 @@ function expectImage(value: RunnerImage) {
     expect(Object.keys(pull).sort()).toEqual(['error', 'status'])
     expect(typeof pull.error).toBe('string')
   }
+}
+
+/**
+ * An `EventSource` over `fetch`, as Node has none: as much of one as reads
+ * a stream of events to its end, enough for a log that ends.
+ */
+function eventsOverFetch(url: string): EventSourceLike {
+  const listeners = new Map<string, ((event: Event) => void)[]>()
+  const reading = new AbortController()
+  const events = {
+    readyState: 0,
+    addEventListener(type: string, listener: (event: Event) => void) {
+      listeners.set(type, [...(listeners.get(type) ?? []), listener])
+    },
+    close() {
+      events.readyState = 2
+      reading.abort()
+    },
+  }
+  const dispatch = (event: Event) => listeners.get(event.type)?.forEach((listener) => listener(event))
+  const dropped = (givenUp: boolean) => {
+    if (events.readyState === 2) return
+    events.readyState = givenUp ? 2 : 0
+    dispatch(new Event('error'))
+  }
+
+  void (async () => {
+    const response = await fetch(url, { signal: reading.signal })
+    if (!response.ok || !response.headers.get('content-type')?.startsWith('text/event-stream')) return dropped(true)
+    events.readyState = 1
+    const decoder = new TextDecoder()
+    let read = ''
+    let lastEventId = ''
+    for await (const chunk of response.body!) {
+      read += decoder.decode(chunk, { stream: true })
+      for (let end = read.indexOf('\n\n'); end >= 0; end = read.indexOf('\n\n')) {
+        const fields = read.slice(0, end).split('\n')
+        read = read.slice(end + 2)
+        let type = 'message'
+        const data: string[] = []
+        for (const field of fields) {
+          const [name, value] = [field.slice(0, field.indexOf(':')), field.slice(field.indexOf(':') + 1).replace(/^ /, '')]
+          if (name === 'event') type = value
+          if (name === 'data') data.push(value)
+          if (name === 'id') lastEventId = value
+        }
+        if (data.length > 0) dispatch(new MessageEvent(type, { data: data.join('\n'), lastEventId }))
+      }
+    }
+    dropped(false)
+  })().catch(() => dropped(false))
+  return events
 }
 
 describe.skipIf(api === undefined)('httpGateway against the API', () => {
@@ -178,10 +230,52 @@ describe.skipIf(api === undefined)('httpGateway against the API', () => {
     expect(Array.isArray(lines)).toBe(true)
     expect(lines.length).toBeLessThanOrEqual(50)
     for (const line of lines) {
-      expect(Object.keys(line).sort()).toEqual(['stream', 'text'])
+      expect(Object.keys(line).sort()).toEqual(['stream', 'text', 'time'])
       expect(['stdout', 'stderr']).toContain(line.stream)
       expect(typeof line.text).toBe('string')
+      expect(line.time === null || /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(line.time)).toBe(true)
     }
+  })
+
+  it('follows a runner’s log in the shape the panel reads, to its end once the runner stops', async () => {
+    const runner = await create('followed')
+    await gateway.stopRunner(runner.id)
+    const following = httpGateway(api, undefined, eventsOverFetch)
+
+    const told = await new Promise<{ ready: boolean; lines: [LogLine, LogCursor | null][] }>((resolve, reject) => {
+      const told = { ready: false, lines: [] as [LogLine, LogCursor | null][] }
+      following.followRunnerLogs(
+        runner.id,
+        { lines: 50 },
+        {
+          onReady: () => (told.ready = true),
+          onLine: (line, cursor) => told.lines.push([line, cursor]),
+          onInterrupted: () => reject(new Error('the connection dropped')),
+          onEnded: () => resolve(told),
+          onUnavailable: () => reject(new Error('the log cannot be followed')),
+        },
+      )
+    })
+
+    expect(told.ready).toBe(true)
+    expect(told.lines.length).toBeLessThanOrEqual(50)
+    for (const [line, cursor] of told.lines) {
+      expect(Object.keys(line).sort()).toEqual(['stream', 'text', 'time'])
+      expect(['stdout', 'stderr']).toContain(line.stream)
+      expect(typeof line.text).toBe('string')
+      if (line.time !== null) expect(cursor).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{9}Z(\/\d+)?$/)
+    }
+  })
+
+  it('downloads a runner’s whole log as a file named after it', async () => {
+    const runner = await create('downloaded')
+
+    const response = await fetch(gateway.runnerLogDownloadUrl(runner.id))
+
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toBe('text/plain; charset=utf-8')
+    expect(response.headers.get('content-disposition')).toBe('attachment; filename="downloaded.log"')
+    expect(typeof (await response.text())).toBe('string')
   })
 
   it('stops and starts a runner, answering it in its new state', async () => {

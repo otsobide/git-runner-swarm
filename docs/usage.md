@@ -698,12 +698,28 @@ of it in the container's labels. So:
 
 ## Looking inside a runner
 
-**Logs**, in a runner's row, opens what the runner has written lately:
-its last 200 lines, registering with GitHub, connecting, and the jobs it
-runs, oldest first, with the newest kept in view as they come, every
-few seconds. Scrolled up, the log stays where it was. The **Logs**
-button is there whatever the runner is doing, so a runner that failed
-or keeps restarting can say why.
+**Logs**, in a runner's row, opens what the runner has written: its
+latest thousand lines, registering with GitHub, connecting, and the
+jobs it runs, oldest first, then each line the moment the runner writes
+it, the newest kept in view. Scrolled up, the log stays where it was.
+The **Logs** button is there whatever the runner is doing, so a runner
+that failed or keeps restarting can say why.
+
+Each line shows when it was written, on a clock in your own time zone,
+and in full, day and millisecond, when pointed at; **Show times** hides
+them. GitHub's runner writes its own diagnostic log there too (the
+lines starting `[RUNNER` and `[WORKER`), thousands of lines a job, so
+the page keeps the last 5,000; **Download** saves the whole log, as
+`<runner name>.log`, each line after the time it was written.
+
+A line above the log says how it is coming: live, as each line is
+written; reconnecting, when the connection to the panel dropped, after
+which it picks up where it was, repeating no line (back after a long
+while, it gives the latest thousand lines logged meanwhile); or stopped
+with the runner, after which it goes on with the new run's lines once
+the runner runs again. Behind a proxy that holds the log back (see
+[security.md](security.md#the-panel-is-root-on-the-host)), the log is
+read again every few seconds instead, and the line says so.
 
 Besides what the runner writes for a person (that it listens, each job
 it takes, and how the job ended), GitHub's image has it print its

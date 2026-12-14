@@ -1117,6 +1117,7 @@ version = "0.3.0"
 dependencies = [
  "async-trait",
  "axum",
+ "futures-util",
  "serde",
  "serde_json",
  "swarm-application",
@@ -1136,6 +1137,7 @@ name = "swarm-memory"
 version = "0.3.0"
 dependencies = [
  "async-trait",
+ "futures-util",
  "swarm-application",
  "swarm-domain",
  "tokio",

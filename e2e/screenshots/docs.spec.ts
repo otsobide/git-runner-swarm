@@ -35,6 +35,28 @@ async function showSamples(page: Page): Promise<void> {
     (url) => url.pathname === '/api/forges',
     (route) => route.fulfill({ json: sampleForges }),
   )
+  // A log followed is a stream that never ends, which no route can
+  // answer: a stand-in for the browser's EventSource gives the sample, and
+  // stays open.
+  await page.addInitScript((lines) => {
+    class SampleEvents extends EventTarget {
+      readyState = 0
+      constructor() {
+        super()
+        setTimeout(() => {
+          this.readyState = 1
+          this.dispatchEvent(new MessageEvent('ready', { data: '{}' }))
+          lines.forEach((line, index) =>
+            this.dispatchEvent(new MessageEvent('line', { data: JSON.stringify(line), lastEventId: String(index) })),
+          )
+        })
+      }
+      close() {
+        this.readyState = 2
+      }
+    }
+    Object.assign(window, { EventSource: SampleEvents })
+  }, sampleLog)
 }
 
 async function openPanel(page: Page): Promise<void> {

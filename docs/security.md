@@ -52,6 +52,16 @@ So:
         GRS_ALLOWED_HOSTS: runners.example.com
   ```
 
+  A runner's log, followed live, is one answer that goes on for as long
+  as the log does ([server-sent events](api.md#get-apirunnersidlogsstream)),
+  which the proxy must pass on as it comes rather than hold back until
+  it ends. Caddy does so by itself. nginx does too, as the panel asks it
+  to (`X-Accel-Buffering: no`), unless told to ignore that, in which case
+  `proxy_buffering off;` for `/api/` is needed. The panel sends something
+  at least every 15 seconds, so any read timeout above that will do. A
+  proxy that holds the log back anyway leaves the panel reading it every
+  few seconds instead, as it then says.
+
 - **Never publish its port on a public interface** as it is. Without a
   password, that hands the host to whoever finds the port; with one,
   the password still crosses the network for anyone on the way to

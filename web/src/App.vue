@@ -57,6 +57,8 @@ async function closePanel() {
 
 /** The runner whose logs are open, if any. */
 const viewing = ref<Runner | null>(null)
+/** That runner as last listed, so its logs know when it runs again; as it was opened if it is gone. */
+const viewed = computed(() => all.value.find((runner) => runner.id === viewing.value?.id) ?? viewing.value)
 
 function openLogs(runner: Runner) {
   viewing.value = runner
@@ -157,7 +159,7 @@ async function leave() {
       @created="created"
       @close="closePanel"
     />
-    <RunnerLogs v-if="viewing" :runner="viewing" :gateway="gateway" @close="closeLogs" />
+    <RunnerLogs v-if="viewed" :runner="viewed" :gateway="gateway" @close="closeLogs" />
   </div>
 </template>
 

@@ -41,7 +41,8 @@ Tests that need a Docker engine are marked `#[ignore]`, so `cargo test`
 passes anywhere; `make test/backend` and CI run them with
 `--include-ignored`. They run `busybox:1.37` containers that sleep,
 which is enough to see a container created, started, stopped, listed and
-removed, and they remove every container they create. Those of a
+removed, or that write lines, to see their logs read and followed, and
+they remove every container they create. Those of a
 runner's own Docker run its engine too, a privileged container of
 `docker:29-dind`, and remove it and its volumes: they need an engine
 that runs privileged containers. The test of pulling takes another
@@ -69,7 +70,10 @@ Worth knowing about:
   after page, no redirect followed, and what is made of each answer
   GitHub can give. Nothing tests it against GitHub itself.
 - `swarm-docker/tests/docker_runtime.rs` runs the Docker runtime against
-  the engine. For a runner given a Docker of its own: its engine's
+  the engine; a runner's log followed with a container writing a line a
+  second: its earlier lines, then new ones as they come, its end when
+  the container stops, and, started again, the new run's lines and
+  none of the old. For a runner given a Docker of its own: its engine's
   container and what it is never listed as, the volumes the two share,
   both stopped, started and removed together, nothing left by a launch
   that fails half-way, and a runner restarted once its engine was
@@ -96,12 +100,15 @@ Worth knowing about:
   other sites; `login.rs`, a panel given a password, as a browser that
   logs in and a script that sends the password ask it, and as someone
   guessing does; `forge.rs`, with a panel given an account that answers
-  as each test has it.
+  as each test has it; `logs.rs`, a runner's log followed as
+  server-sent events, read as they arrive while the test has the runner
+  log lines, picked up after where a client got to, ended by the
+  server's shutdown, and downloaded.
 - `swarm-server/tests/server.rs` starts the binary as a process: that it
   reads its environment, refuses bad settings and an unreachable Docker,
   refuses what is sent to another name, checks a panel's health when
-  run as `healthcheck`, stops cleanly on SIGTERM, and never logs a
-  runner's token, nor its own password, a wrong guess at it or a
+  run as `healthcheck`, stops cleanly on SIGTERM, even with a runner's
+  log followed, and never logs a runner's token, nor its own password, a wrong guess at it or a
   session's cookie. Given a GitHub token and a stand-in for GitHub's
   API, that it asks that API and no other with that token, replaces a
   finished runner with no one asking, and never logs its token or
@@ -172,7 +179,7 @@ panels.
 | `filters.spec.ts`     | Runners racked by owner; searching, and filtering by owner, repository, status and label; no match, and clearing. |
 | `statuses.spec.ts`    | A runner that cannot register, shown as one and stopped rather than restarted, and a runner finishing its one job. |
 | `persistence.spec.ts` | Runners outliving the panel: restarted, it finds them again.                                                      |
-| `logs.spec.ts`        | A runner's logs from its row: what its container wrote, kept current while open, and why a runner failed.         |
+| `logs.spec.ts`        | A runner's logs from its row: what its container wrote, each line within a second of its writing it, with its time; started again, the new run's lines, none repeated; the whole log downloaded; and why a runner failed. |
 | `login.spec.ts`       | A panel given a password: its API refused, and the login form shown, to who has not logged in; a wrong password; logging in, creating a runner and logging out; a script let in by the password; the form back once the panel was restarted. |
 | `jobs.spec.ts`        | The job a runner is running, said in its row and by the API; **Stop** asking first, and declined; a runner at no job stopped at once; **Delete** saying what becomes of the job; a runner that prints its diagnostic log, as GitHub's image has them do, known to be at a job, unnamed. |
 | `github.spec.ts`      | The panel with an account on GitHub: a runner created with a token it asks GitHub for, removed from GitHub when deleted, shown with what GitHub says of it, and replaced after each job; and none of it on the panel without one. |

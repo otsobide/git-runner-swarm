@@ -7,6 +7,7 @@
 mod engine_socket;
 mod gpu_devices;
 mod labels;
+mod log_lines;
 mod own_engine;
 mod pull_progress;
 mod runtime;

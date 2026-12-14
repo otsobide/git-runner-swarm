@@ -54,8 +54,8 @@ as its container starts.
 - **Knows which runners are at work on a job**, naming the job when it
   can, and asks before stopping or deleting a runner in the middle of
   one.
-- **Shows each runner's logs**, kept current, so a runner that fails
-  says why.
+- **Shows each runner's logs** as they are written, each line with
+  its time, and downloads them whole, so a runner that fails says why.
 - **Asks GitHub itself, if given a token**, which it does not need: it
   then gets each runner's registration token, removes deleted runners
   from GitHub, shows what GitHub says of each, and replaces a runner

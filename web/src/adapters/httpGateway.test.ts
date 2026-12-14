@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
-import { GatewayError } from '../core/gateway'
-import type { NewRunner } from '../core/runner'
-import { httpGateway } from './httpGateway'
+import { GatewayError, type LogFollower } from '../core/gateway'
+import type { LogLine, NewRunner } from '../core/runner'
+import { type EventSourceLike, httpGateway } from './httpGateway'
 
 interface Call {
   url: string
@@ -84,7 +84,7 @@ describe('httpGateway', () => {
   })
 
   it('reads a runner’s latest log lines, as many as the panel shows unless told', async () => {
-    const lines = [{ stream: 'stdout', text: 'Listening for Jobs' }]
+    const lines = [{ stream: 'stdout', text: 'Listening for Jobs', time: null }]
     const { gateway: api, calls } = gateway(() => json({ lines }))
 
     expect(await api.runnerLogs('a/b')).toEqual(lines)
@@ -214,5 +214,124 @@ describe('httpGateway', () => {
 
     expect(calls[0]).toMatchObject({ url: '/api/forges', method: 'GET' })
     expect(forges).toEqual([{ forge: 'github', account: true }])
+  })
+})
+
+/** An `EventSource` the test sends events through, as the server would. */
+class FakeEventSource implements EventSourceLike {
+  readyState = 0
+  closed = false
+  private readonly listeners = new Map<string, ((event: Event) => void)[]>()
+
+  constructor(readonly url: string) {}
+
+  addEventListener(type: string, listener: (event: Event) => void) {
+    this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener])
+  }
+
+  close() {
+    this.readyState = 2
+    this.closed = true
+  }
+
+  /** An event of the server's, the id of the last event with one given as the browser gives it. */
+  send(type: string, data = '{}', lastEventId = '') {
+    this.readyState = 1
+    this.dispatch(new MessageEvent(type, { data, lastEventId }))
+  }
+
+  /** A connection dropped, which the browser makes again, or one it has stopped trying. */
+  fail(givenUp: boolean) {
+    this.readyState = givenUp ? 2 : 0
+    this.dispatch(new Event('error'))
+  }
+
+  private dispatch(event: Event) {
+    for (const listener of this.listeners.get(event.type) ?? []) listener(event)
+  }
+}
+
+/** A gateway whose event sources the test holds, and a follower recording what it is told. */
+function following() {
+  const opened: FakeEventSource[] = []
+  const api = httpGateway('/api', () => Promise.reject(new Error('no fetch')), (url) => {
+    const events = new FakeEventSource(url)
+    opened.push(events)
+    return events
+  })
+  const told: string[] = []
+  const follower: LogFollower = {
+    onReady: () => told.push('ready'),
+    onLine: (line, cursor) => told.push(`line ${line.text} at ${cursor}`),
+    onInterrupted: () => told.push('interrupted'),
+    onEnded: () => told.push('ended'),
+    onUnavailable: () => told.push('unavailable'),
+  }
+  return { api, opened, told, follower }
+}
+
+describe('httpGateway following a log', () => {
+  const listening: LogLine = { stream: 'stdout', text: 'Listening for Jobs', time: '2026-11-10T07:07:20.123Z' }
+
+  it('follows a runner’s log as server-sent events, from its latest lines or after where it got to', () => {
+    const { api, opened, follower } = following()
+
+    api.followRunnerLogs('a/b', { lines: 1000 }, follower)
+    api.followRunnerLogs('a/b', { lines: 1000, after: '2026-11-10T07:07:20.123456789Z/2' }, follower)
+
+    expect(opened.map((events) => events.url)).toEqual([
+      '/api/runners/a%2Fb/logs/stream?lines=1000',
+      '/api/runners/a%2Fb/logs/stream?lines=1000&after=2026-11-10T07%3A07%3A20.123456789Z%2F2',
+    ])
+  })
+
+  it('tells each line, with where its reader got to, until the runner stops', () => {
+    const { api, opened, told, follower } = following()
+    api.followRunnerLogs('a', { lines: 200 }, follower)
+    const events = opened[0]!
+
+    events.send('ready')
+    events.send('line', JSON.stringify(listening), '2026-11-10T07:07:20.123456789Z')
+    events.send('line', JSON.stringify({ ...listening, text: 'no time', time: null }), '2026-11-10T07:07:20.123456789Z')
+    events.send('line', JSON.stringify({ ...listening, text: 'first' }))
+    events.send('end', '{"reason":"stopped"}')
+
+    expect(told).toEqual([
+      'ready',
+      'line Listening for Jobs at 2026-11-10T07:07:20.123456789Z',
+      'line no time at 2026-11-10T07:07:20.123456789Z',
+      'line first at null',
+      'ended',
+    ])
+    expect(events.closed).toBe(true)
+  })
+
+  it('tells a dropped connection from a log that cannot be followed at all', () => {
+    const { api, opened, told, follower } = following()
+    api.followRunnerLogs('a', { lines: 200 }, follower)
+    const events = opened[0]!
+
+    events.send('ready')
+    events.fail(false)
+    events.send('ready')
+    events.fail(true)
+    events.send('line', JSON.stringify(listening), '1')
+
+    expect(told).toEqual(['ready', 'interrupted', 'ready', 'unavailable'])
+  })
+
+  it('stops following when told, hearing nothing more', () => {
+    const { api, opened, told, follower } = following()
+
+    const stop = api.followRunnerLogs('a', { lines: 200 }, follower)
+    stop()
+    opened[0]!.send('ready')
+
+    expect(opened[0]!.closed).toBe(true)
+    expect(told).toEqual([])
+  })
+
+  it('downloads a runner’s whole log from its own path', () => {
+    expect(httpGateway('/api').runnerLogDownloadUrl('a/b')).toBe('/api/runners/a%2Fb/logs/download')
   })
 })

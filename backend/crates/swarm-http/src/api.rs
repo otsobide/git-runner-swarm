@@ -15,6 +15,7 @@ use crate::dto::{
     RunnerResponse,
 };
 use crate::error::ApiError;
+use crate::log_streams;
 
 type Service = State<Arc<RunnerService>>;
 
@@ -32,11 +33,16 @@ type Service = State<Arc<RunnerService>>;
 ///   query parameter `lines` says, 200 unless it is given.
 /// - `GET /forges`: the forges runners can be made for, and whether the
 ///   panel has an account on each.
+/// - `POST /images/{key}/pull`: has an image pulled, answering as the
+///   pull begins.
+/// - `GET /runners/{id}/logs/stream`: its log followed, as server-sent
+///   events: the latest lines, as `lines` says, or those after where the
+///   client got to (`after`, or the header `Last-Event-ID`), then each
+///   line as it is logged.
+/// - `GET /runners/{id}/logs/download`: its whole log, as a file.
 ///
 /// Every runner answered carries what its forge says of it, when the
 /// panel has an account there.
-/// - `POST /images/{key}/pull`: has an image pulled, answering as the
-///   pull begins.
 pub fn api(service: Arc<RunnerService>) -> Router {
     Router::new()
         .route("/health", get(health))
@@ -48,6 +54,8 @@ pub fn api(service: Arc<RunnerService>) -> Router {
         .route("/runners/{id}/logs", get(logs))
         .route("/forges", get(forges))
         .route("/images/{key}/pull", post(pull_image))
+        .route("/runners/{id}/logs/stream", get(log_streams::follow))
+        .route("/runners/{id}/logs/download", get(log_streams::download))
         .fallback(no_such_endpoint)
         .with_state(service)
 }
@@ -189,7 +197,7 @@ async fn no_such_endpoint() -> ApiError {
 
 /// The id a path names. One that is not even shaped like an id names no
 /// runner, which is what is answered.
-fn runner_id(id: &str) -> Result<RunnerId, ApiError> {
+pub(crate) fn runner_id(id: &str) -> Result<RunnerId, ApiError> {
     id.parse()
         .map_err(|_| ApiError::NoSuchRunner(id.to_owned()))
 }

@@ -8,7 +8,10 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 use async_trait::async_trait;
-use swarm_application::ports::{LaunchSpec, PullProgress, RunnerRuntime, RuntimeError};
+use futures_util::stream::{self, AbortHandle, Abortable, StreamExt};
+use swarm_application::ports::{
+    LaunchSpec, LogLines, LogRead, PullProgress, RunnerRuntime, RuntimeError,
+};
 use swarm_domain::{
     ImageReference, LogLine, LogTail, Runner, RunnerDefinition, RunnerId, RunnerStatus,
 };
@@ -19,6 +22,9 @@ use swarm_domain::{
 pub struct InMemoryRuntime {
     runners: Mutex<HashMap<RunnerId, Runner>>,
     images: Mutex<HashSet<ImageReference>>,
+    /// What ends the log each reader follows of a runner, when the runner
+    /// stops.
+    followers: Mutex<HashMap<RunnerId, Vec<AbortHandle>>>,
 }
 
 impl InMemoryRuntime {
@@ -35,9 +41,25 @@ impl InMemoryRuntime {
         self.images.lock().unwrap().contains(image)
     }
 
+    /// Ends the log every reader follows of a runner.
+    fn stop_following(&self, id: RunnerId) {
+        for follower in self
+            .followers
+            .lock()
+            .unwrap()
+            .remove(&id)
+            .unwrap_or_default()
+        {
+            follower.abort();
+        }
+    }
+
     fn update(&self, id: RunnerId, status: RunnerStatus) -> Result<(), RuntimeError> {
         let mut runners = self.runners.lock().unwrap();
         let runner = runners.get_mut(&id).ok_or(RuntimeError::NotFound(id))?;
+        if status != RunnerStatus::Running {
+            self.stop_following(id);
+        }
         let updated = Runner::new(
             runner.definition().clone(),
             runner.image().clone(),
@@ -99,9 +121,9 @@ impl RunnerRuntime for InMemoryRuntime {
     }
 
     async fn remove(&self, id: RunnerId) -> Result<(), RuntimeError> {
-        self.runners
-            .lock()
-            .unwrap()
+        let mut runners = self.runners.lock().unwrap();
+        self.stop_following(id);
+        runners
             .remove(&id)
             .map(drop)
             .ok_or(RuntimeError::NotFound(id))
@@ -131,10 +153,30 @@ impl RunnerRuntime for InMemoryRuntime {
         progress(PullProgress::percent(100));
         Ok(())
     }
+
+    /// Nothing runs, so a runner's log has no line; followed while the
+    /// runner runs, it ends when the runner is stopped or removed, as an
+    /// engine's would.
+    async fn stream_logs(&self, id: RunnerId, read: LogRead) -> Result<LogLines, RuntimeError> {
+        let runners = self.runners.lock().unwrap();
+        let runner = runners.get(&id).ok_or(RuntimeError::NotFound(id))?;
+        if !read.follow || runner.status() != RunnerStatus::Running {
+            return Ok(stream::empty().boxed());
+        }
+        let (follower, following) = AbortHandle::new_pair();
+        self.followers
+            .lock()
+            .unwrap()
+            .entry(id)
+            .or_default()
+            .push(follower);
+        Ok(Abortable::new(stream::pending(), following).boxed())
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use futures_util::FutureExt;
     use swarm_application::ports::RestartPolicy;
     use swarm_domain::{Forge, RunnerLabels, RunnerLifecycle, RunnerName, RunnerScope};
 
@@ -200,6 +242,48 @@ mod tests {
 
         assert_eq!(logged.unwrap(), []);
         assert!(matches!(unknown, Err(RuntimeError::NotFound(_))));
+    }
+
+    #[tokio::test]
+    async fn follows_the_log_of_a_running_runner_until_it_stops_or_is_removed() {
+        let runtime = InMemoryRuntime::new();
+        let stopped = runtime.launch(&definition(), &spec()).await.unwrap().id();
+        let removed = runtime.launch(&definition(), &spec()).await.unwrap().id();
+        let follow = LogRead {
+            follow: true,
+            ..LogRead::default()
+        };
+        let mut stopping = runtime.stream_logs(stopped, follow).await.unwrap();
+        let mut removing = runtime.stream_logs(removed, follow).await.unwrap();
+
+        assert!(stopping.next().now_or_never().is_none(), "it ended at once");
+        assert!(removing.next().now_or_never().is_none(), "it ended at once");
+        runtime.stop(stopped).await.unwrap();
+        runtime.remove(removed).await.unwrap();
+
+        assert!(stopping.next().await.is_none());
+        assert!(removing.next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn ends_at_once_the_log_of_a_stopped_runner_or_one_not_followed() {
+        let runtime = InMemoryRuntime::new();
+        let id = runtime.launch(&definition(), &spec()).await.unwrap().id();
+        let follow = LogRead {
+            follow: true,
+            ..LogRead::default()
+        };
+
+        let whole = runtime.stream_logs(id, LogRead::default()).await.unwrap();
+        runtime.stop(id).await.unwrap();
+        let stopped = runtime.stream_logs(id, follow).await.unwrap();
+
+        assert_eq!(whole.collect::<Vec<_>>().await.len(), 0);
+        assert_eq!(stopped.collect::<Vec<_>>().await.len(), 0);
+        assert!(matches!(
+            runtime.stream_logs(RunnerId::generate(), follow).await,
+            Err(RuntimeError::NotFound(_))
+        ));
     }
 
     #[tokio::test]

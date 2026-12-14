@@ -95,7 +95,9 @@ panel, which uses it to mark the input at fault.
 | `GpuAccess`         | whether jobs may use the host's GPUs            | `none` (the default) or `host`                                                            |
 | `Replacement`       | whether a runner is replaced once its job is done | `never` (the default) or `after-each-job`                                               |
 | `LogTail`           | how many of a runner's latest log lines to read | 1 to 5000 lines, 200 unless asked                                                         |
-| `LogLine`           | one line a runner logged                        | its text, and the output it went to: `stdout` or `stderr`                                 |
+| `LogLine`           | one line a runner logged                        | its text, the output it went to (`stdout` or `stderr`), and when it was logged, if known  |
+| `LogTime`           | when a line was logged                          | an instant to the nanosecond, read as RFC 3339 writes it with any offset; kept in UTC     |
+| `LogCursor`         | where a reader of a log has got to              | the time of the last line it has, and how many lines of that very time; `<time>/<count>`  |
 | `RunnerStatus`      | what its container is doing                     | `created`, `running`, `restarting`, `paused`, `exited` or `dead`                          |
 | `JobName`           | the job a runner is running                     | 1–255 characters on one line, whatever its workflow names it; never blank                 |
 
@@ -124,10 +126,10 @@ Built from these:
 ### `swarm-application`: the use cases and their ports
 
 `RunnerService` holds one method per use case: `create`, `list`,
-`get`, `start`, `stop`, `delete`, `logs`, `health`, `forge_views`,
-`reconcile`, `image_states` and `pull_image`. It needs two things from
-outside, and can use a third, declared as ports
-(`swarm_application::ports`):
+`get`, `start`, `stop`, `delete`, `logs`, `follow_logs`, `whole_log`,
+`health`, `forge_views`, `reconcile`, `image_states` and `pull_image`.
+It needs two things from outside, and can use a third, declared as
+ports (`swarm_application::ports`):
 
 ```rust
 /// Where runners run and are kept.
@@ -144,6 +146,7 @@ pub trait RunnerRuntime: Send + Sync {
     async fn logs(&self, id: RunnerId, tail: LogTail) -> Result<Vec<LogLine>, RuntimeError>;
     async fn has_image(&self, image: &ImageReference) -> Result<bool, RuntimeError>;
     async fn pull_image(&self, image: &ImageReference, progress: &(dyn Fn(PullProgress) + Send + Sync)) -> Result<(), RuntimeError>;
+    async fn stream_logs(&self, id: RunnerId, read: LogRead) -> Result<LogLines, RuntimeError>;
 }
 
 /// How to start a container of one image so the runner in it registers.
@@ -166,6 +169,12 @@ pub trait ForgeAccount: Send + Sync {
     async fn remove_runner(&self, scope: &RunnerScope, name: &RunnerName) -> Result<(), ForgeError>;
 }
 ```
+
+`stream_logs` reads a runner's log as a stream of its lines (`LogLines`),
+as a `LogRead` says: the latest lines or every one, leaving out those
+logged before a time, and, following, going on with each line as it is
+logged until the runner stops. A stream rather than a list, so a long
+log is never held whole, and a line can come the moment it is logged.
 
 A `LaunchSpec` is everything an image needs its container started with:
 the image, the command, the environment (each variable plain or
@@ -264,6 +273,14 @@ one that failed; and a pull lives on the connection of the panel that
 asked Docker for it, and ends with that panel. So a panel started again
 has forgotten its pulls, and loses nothing by it: what they fetched is
 in Docker, and whether an image is there is asked of Docker each time.
+
+Following a runner's log (`follow_logs`) says with each line where a
+reader who has it got to, a `LogCursor`; given one, it leaves out every
+line that reader has: those logged before it, and as many of its very
+time as it counts. That is how a reader whose connection dropped, or
+who follows a runner started again, is given no line twice, whatever
+the runtime: the runtime is asked only for the lines since the cursor's
+time, which an engine can give.
 
 `RunnerError` says why a use case failed: no such runner, the name is
 taken in that scope, no such image, an image of another forge, no image
@@ -365,6 +382,14 @@ The `RunnerRuntime` adapter for a Docker engine, through `bollard`.
   it.
 - **Remove**: forced, with the container's anonymous volumes, then the
   engine of the runner's own and the volumes the two shared.
+- **Logs**: asked for with Docker's time before each line, which is
+  read off and kept apart from the text; a line Docker gives no time is
+  taken as it is. A line longer than 16 KiB Docker logs in parts, each
+  sent as a frame of its own, and they are joined (`log_lines.rs`), even
+  with lines of the other output between them, up to a megabyte.
+  Followed, the log is Docker's own following, which ends when the
+  container stops. Docker counts `since` in whole seconds, so the lines
+  of that second logged before the time asked for are left out after.
 - **Errors**: a 404 from the engine is a runner that does not exist;
   failing to connect is `Unreachable`; anything else is `Failed`.
 
@@ -637,7 +662,8 @@ and assembly, which Cargo builds with the target's C compiler.
 A `RunnerRuntime` that keeps runners in a map and runs nothing: to try
 the panel without Docker (`GRS_RUNTIME=memory`), and to test the API
 without an engine. It has an image once the image is pulled, which is
-at once.
+at once. Its runners log nothing; the log of one followed while it runs
+ends, as an engine's would, when it is stopped or removed.
 
 ### `swarm-http`: the API and the web panel
 
@@ -650,6 +676,13 @@ objects at the edge. Unknown fields in a body or a query are refused, and
 fault (see [api.md](api.md#errors)). A pull that is asked for is run in
 a task of its own, and its request answered as it begins: the pull ends
 whether or not anyone is left to hear of it.
+
+A runner's log is also answered as it is logged, as server-sent events,
+and whole, as a file sent as it is read (`log_streams.rs`). The events
+go on for as long as the runner runs, so they end, too, when the server
+is asked to stop: the router is given a `Shutdown` as an extension,
+which the server asks for on SIGTERM, or a panel with a log open would
+never finish what it serves, and never exit.
 
 Before any of it, a request is checked for the names it carries
 (`hosts.rs`): it is answered only when sent to a name the panel is
@@ -696,7 +729,8 @@ It reads the configuration from the environment (`config.rs`, see
 images, hands them to a `RunnerService`, with an account on GitHub if
 it is given a token, and serves the router. Logs go
 to stderr, in colour only on a terminal. On SIGTERM or Ctrl-C it
-finishes the requests under way and exits; runners are left running.
+finishes the requests under way, ends the logs followed, and exits;
+runners are left running.
 
 Beside the router, one task runs for as long as the server serves: it
 calls `RunnerService::reconcile` every ten seconds, which is what
@@ -775,14 +809,23 @@ web/src/
   mark their runner busy until they finish; a failure becomes a notice.
   The images are asked for once, again each time the form is opened,
   and every second while one of them is being pulled, never otherwise.
+- **Logs.** `useRunnerLogs` follows an open runner's log through the
+  gateway, which the HTTP gateway does with the browser's `EventSource`
+  (the one thing besides `fetch` only the gateway uses). Lines that
+  come together are gathered for a tenth of a second, and drawn once;
+  the page keeps the last 5,000. A dropped connection the browser makes
+  again, picking up where it was; once the runner stops, the log is
+  followed again, from where it got to, when the runner is listed
+  running. If the log cannot be followed at all, behind a proxy that
+  holds it back, say, it is read every few seconds instead.
 - **Components.** `SwarmStrip` (every runner's lamp and the counts),
   `FilterBar`, `OwnerRack` (one owner's runners), `RunnerRow` (one
   runner, with its actions and, in the row itself, the question asked
   before it is deleted, or stopped in the middle of a job),
   `StatusLamp`, `CreateRunnerPanel` (the form, as a dialog that
   marks the field the API blames, and has the image pulled first when
-  Docker lacks it), and `RunnerLogs` (a runner's latest
-  log lines, kept current by `state/useRunnerLogs.ts` while open).
+  Docker lacks it), and `RunnerLogs` (a runner's log as
+  it is written, with each line's time and a download of the whole).
 - **Busy runners.** Whether a runner is running a job is decided in
   one function, `isBusy` (`core/runner.ts`), and everything that needs
   to know asks it: the status in words (*Running job build*), the

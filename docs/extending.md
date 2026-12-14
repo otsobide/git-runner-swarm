@@ -311,7 +311,15 @@ An engine's adapter must:
   say. A pull that fails says why in the engine's own words, or its
   registry's (`RuntimeError::ImageUnavailable`): the panel shows them
   as they are. `ensure_image`, which creating a runner calls, pulls
-  only an image the engine lacks.
+  only an image the engine lacks;
+- **read a runner's log as a stream** (`stream_logs`): its latest lines
+  or every one, oldest first, leaving out those logged before a time;
+  each with the time the engine logged it, if it records one, apart
+  from the text; a line the engine keeps in parts put back together;
+  and, followed, each line as it is logged, the stream ending when the
+  runner stops, at once if it is not running. The live logs, their
+  download, and a reader picking up where it got to all rest on it;
+  `Unreachable` and `NotFound` as everywhere else.
 
 Then add a value of `GRS_RUNTIME` for it in `swarm-server/src/config.rs`,
 and a branch in `runtime()` in `main.rs`. Its tests should mirror

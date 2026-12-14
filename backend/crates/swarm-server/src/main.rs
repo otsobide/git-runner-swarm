@@ -17,10 +17,12 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::Extension;
 use swarm_application::ports::{ForgeAccount, RunnerImage, RunnerRuntime};
 use swarm_application::{RunnerImages, RunnerService};
 use swarm_docker::{DockerRuntime, EngineSocket, local_socket, socket_group};
 use swarm_github::{GitHubOfficialImage, GitHubTokenAccount};
+use swarm_http::Shutdown;
 use swarm_memory::InMemoryRuntime;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -129,12 +131,16 @@ async fn run() -> Result<(), Box<dyn Error>> {
         Some(account) => service.with_account(account),
         None => service,
     });
+    // What stops the server ends the logs it serves followed, which would
+    // otherwise keep it from ever finishing what it serves.
+    let shutting_down = Shutdown::on(shutdown());
     let router = swarm_http::router(
         service.clone(),
         config.web_dir.as_deref(),
         config.allowed_hosts.clone(),
         config.password.clone(),
     )
+    .layer(Extension(shutting_down.clone()))
     .layer(TraceLayer::new_for_http());
     if !config.allowed_hosts.is_empty() {
         tracing::info!(
@@ -152,7 +158,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let reconciling = tokio::spawn(reconcile(service, stopping));
     axum::serve(listener, router)
         .with_graceful_shutdown(async move {
-            shutdown().await;
+            shutting_down.requested().await;
             // Dropped or sent, the reconciling ends: nothing more to tell.
             let _ = stop.send(true);
         })
@@ -291,8 +297,9 @@ fn account(config: &Config) -> Result<Option<Arc<dyn ForgeAccount>>, Box<dyn Err
 }
 
 /// Resolves when the panel is asked to stop: Ctrl-C, or the SIGTERM
-/// `docker stop` sends. Requests under way are finished first; runners
-/// are left as they are, running on without the panel.
+/// `docker stop` sends. Requests under way are finished first, and logs
+/// followed are ended; runners are left as they are, running on without
+/// the panel.
 async fn shutdown() {
     let interrupt = async {
         if let Err(error) = tokio::signal::ctrl_c().await {

@@ -11,7 +11,7 @@ use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use serde_json::{Value, json};
 use swarm_application::ports::{
-    LaunchSpec, PullProgress, RunnerImage, RunnerRuntime, RuntimeError,
+    LaunchSpec, LogLines, LogRead, PullProgress, RunnerImage, RunnerRuntime, RuntimeError,
 };
 use swarm_application::{RunnerImages, RunnerService};
 use swarm_domain::{
@@ -107,6 +107,10 @@ impl RunnerRuntime for EngineDown {
     ) -> Result<(), RuntimeError> {
         down()
     }
+
+    async fn stream_logs(&self, _: RunnerId, _: LogRead) -> Result<LogLines, RuntimeError> {
+        down()
+    }
 }
 
 /// An engine that keeps runners in memory, where nothing runs and nothing
@@ -199,6 +203,10 @@ impl RunnerRuntime for Logging {
         progress: &(dyn Fn(PullProgress) + Send + Sync),
     ) -> Result<(), RuntimeError> {
         self.runners.pull_image(image, progress).await
+    }
+
+    async fn stream_logs(&self, id: RunnerId, read: LogRead) -> Result<LogLines, RuntimeError> {
+        self.runners.stream_logs(id, read).await
     }
 }
 
@@ -882,6 +890,10 @@ impl RunnerRuntime for SlowPulls {
             });
         }
         self.engine.pull_image(image, progress).await
+    }
+
+    async fn stream_logs(&self, id: RunnerId, read: LogRead) -> Result<LogLines, RuntimeError> {
+        self.engine.stream_logs(id, read).await
     }
 }
 

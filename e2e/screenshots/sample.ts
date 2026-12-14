@@ -119,6 +119,8 @@ export const sampleImages = [
     forge: 'github',
     image,
     description: "GitHub's official runner image: the Actions runner on Ubuntu, and nothing else",
+    present: true,
+    pull: null,
   },
 ]
 

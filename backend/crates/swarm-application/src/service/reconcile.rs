@@ -102,6 +102,13 @@ impl RunnerService {
             }
         };
 
+        // An image being pulled as asked is waited for, as `create` waits
+        // for it, rather than pulled a second time beside it; and before
+        // the lock is taken, so creations are not held up meanwhile.
+        if let Some((_, spec)) = &launch {
+            self.pulls.ended(&spec.image).await;
+        }
+
         let _creating = self.creating.lock().await;
         let runners = self.runtime.list().await?;
         let definition = match (Finished::among(&runners, id), launch) {

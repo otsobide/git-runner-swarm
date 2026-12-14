@@ -32,6 +32,8 @@ pub(crate) enum ApiError {
     /// A password not even looked at, after too many wrong ones, and the
     /// seconds until one is again.
     TooManyGuesses(u64),
+    /// A path naming no image runners can be created from.
+    NoSuchImage(String),
 }
 
 #[derive(Serialize)]
@@ -46,7 +48,9 @@ impl ApiError {
         match self {
             ApiError::Invalid(_) => StatusCode::UNPROCESSABLE_ENTITY,
             ApiError::Malformed(_) => StatusCode::BAD_REQUEST,
-            ApiError::NoSuchRunner(_) | ApiError::NoSuchEndpoint => StatusCode::NOT_FOUND,
+            ApiError::NoSuchRunner(_) | ApiError::NoSuchEndpoint | ApiError::NoSuchImage(_) => {
+                StatusCode::NOT_FOUND
+            }
             ApiError::Refused(_) => StatusCode::FORBIDDEN,
             ApiError::Runner(error) => match error {
                 RunnerError::NotFound(_) | RunnerError::Runtime(RuntimeError::NotFound(_)) => {
@@ -110,6 +114,7 @@ impl ApiError {
             ApiError::TooManyGuesses(seconds) => {
                 format!("too many wrong passwords; none is taken for the next {seconds} seconds")
             }
+            ApiError::NoSuchImage(key) => RunnerError::UnknownImage(key.clone()).to_string(),
         }
     }
 }
@@ -346,6 +351,17 @@ mod tests {
         assert_eq!(
             body(ApiError::TooManyGuesses(42)).await,
             json!({ "error": "too many wrong passwords; none is taken for the next 42 seconds" })
+        );
+    }
+
+    #[tokio::test]
+    async fn answers_an_image_a_path_names_that_is_not_there_as_not_found() {
+        let missing = || ApiError::NoSuchImage("gitea".to_owned());
+
+        assert_eq!(status(missing()), StatusCode::NOT_FOUND);
+        assert_eq!(
+            body(missing()).await,
+            json!({ "error": "there is no runner image `gitea`" })
         );
     }
 }

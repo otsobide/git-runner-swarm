@@ -6,7 +6,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Instant;
 
-use futures_util::future::join_all;
+use futures_util::future::{join_all, try_join_all};
 use futures_util::lock::Mutex;
 use swarm_domain::{
     EngineAccess, Forge, ForgeAddress, GpuAccess, LogLine, LogTail, RegistrationToken, Replacement,
@@ -20,6 +20,7 @@ use crate::forge_view::ForgeViews;
 use crate::ports::{
     ForgeAccount, ForgeError, RunnerActivity, RunnerImage, RunnerRuntime, RuntimeError,
 };
+use crate::pulls::{ImagePullJob, ImageState, Pulls};
 
 /// How many of a runner's latest log lines are read first to tell
 /// whether it runs a job: as many as are read to show a log. This is
@@ -47,6 +48,9 @@ pub struct RunnerService {
     /// last time it was tried, so the log says so once and not at every
     /// try.
     unreplaced: std::sync::Mutex<HashMap<RunnerId, String>>,
+    /// The pulls of images it was asked for, and how each is doing: see
+    /// [`RunnerService::pull_image`].
+    pulls: Arc<Pulls>,
 }
 
 /// What a runner is to be created as, and the token it registers with,
@@ -157,6 +161,7 @@ impl RunnerService {
             accounts: Vec::new(),
             views: ForgeViews::default(),
             unreplaced: std::sync::Mutex::default(),
+            pulls: Arc::default(),
         }
     }
 
@@ -191,7 +196,8 @@ impl RunnerService {
     }
 
     /// Creates a runner and starts it, pulling its image first if the
-    /// runtime does not have it.
+    /// runtime does not have it. A pull of the image already under way
+    /// is waited for, rather than a second one started beside it.
     ///
     /// Given no token, the panel asks the runner's forge for one, with
     /// the account it has there; given one, it uses that one, and asks
@@ -261,6 +267,9 @@ impl RunnerService {
             });
         }
 
+        // However the pull under way ends, the image is then made sure
+        // of as it ever was: there already, or pulled here.
+        self.pulls.ended(image.image()).await;
         // Asked for last, once nothing else can refuse the runner: a token
         // lasts an hour, and each one asked for is a request of the few an
         // account may make.
@@ -558,6 +567,54 @@ impl RunnerService {
         }
         Ok(image)
     }
+
+    /// The images runners can be created from, each with whether the
+    /// runtime has it, and how the pull last asked for of it is doing.
+    ///
+    /// # Errors
+    ///
+    /// When the runtime cannot be asked which images it has.
+    pub async fn image_states(&self) -> Result<Vec<ImageState>, RunnerError> {
+        try_join_all(self.images.iter().map(|image| self.image_state(image))).await
+    }
+
+    /// Has the image `key` names pulled, whether or not the runtime has
+    /// it: pulling an image that is there brings it up to date with its
+    /// registry, for the runners created from then on.
+    ///
+    /// Answers the image as its pull begins, and the pull itself, for the
+    /// caller to run to its end where nothing will drop it: see
+    /// [`ImagePullJob`]. An image being pulled already is not pulled
+    /// twice: the pull under way stands for the one asked for, and there
+    /// is none to run.
+    ///
+    /// # Errors
+    ///
+    /// When there is no image by that key, or the runtime cannot be asked
+    /// whether it has the image.
+    pub async fn pull_image(
+        &self,
+        key: &str,
+    ) -> Result<(ImageState, Option<ImagePullJob>), RunnerError> {
+        let image = self
+            .images
+            .find(key)
+            .ok_or_else(|| RunnerError::UnknownImage(key.to_owned()))?;
+        let present = self.runtime.has_image(image.image()).await?;
+        let (pull, job) = self.pulls.pull(&self.runtime, image.image());
+        Ok((ImageState::new(image, present, Some(pull)), job))
+    }
+
+    /// One image, and what there is of it. Its pull is read before the
+    /// runtime is asked: a pull that ends between the two then shows,
+    /// for a moment, as still under way with the image there already,
+    /// and never as over with the image missing, which is what a pull
+    /// that came to nothing looks like.
+    async fn image_state(&self, image: &dyn RunnerImage) -> Result<ImageState, RunnerError> {
+        let pull = self.pulls.of(image.image());
+        let present = self.runtime.has_image(image.image()).await?;
+        Ok(ImageState::new(image, present, pull))
+    }
 }
 
 #[cfg(test)]
@@ -567,6 +624,8 @@ mod tests {
     use swarm_domain::{ImageReference, JobName, OwnerName};
 
     use super::*;
+    use crate::ports::PullProgress;
+    use crate::pulls::ImagePull;
     use crate::testing::{FakeAccount, FakeImage, FakeRuntime};
 
     fn service(runtime: &Arc<FakeRuntime>) -> RunnerService {
@@ -1524,5 +1583,218 @@ mod tests {
             service.delete(id).await,
             Err(RunnerError::NotFound(_))
         ));
+    }
+
+    fn official() -> ImageReference {
+        ImageReference::new("github-official:latest").unwrap()
+    }
+
+    /// The official image, as the service says it is.
+    async fn official_state(service: &RunnerService) -> ImageState {
+        service
+            .image_states()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|image| image.key == "github-official")
+            .unwrap()
+    }
+
+    /// Lets whatever else is under way go as far as it will.
+    async fn settled() {
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn says_which_of_its_images_the_runtime_has() {
+        let runtime = Arc::new(FakeRuntime::default());
+        let service = service(&runtime);
+
+        let before = service.image_states().await.unwrap();
+        service
+            .create(command("https://github.com/otsobide/mindweaver", "builder"))
+            .await
+            .unwrap();
+        let after = service.image_states().await.unwrap();
+
+        let keys: Vec<&str> = before.iter().map(|image| image.key.as_str()).collect();
+        assert_eq!(keys, ["github-official", "github-custom"]);
+        assert_eq!(before[0].image, official());
+        assert!(before.iter().all(|image| !image.present));
+        assert!(after[0].present);
+        assert!(!after[1].present);
+        assert!(after.iter().all(|image| image.pull.is_none()));
+    }
+
+    #[tokio::test]
+    async fn pulls_an_image_apart_from_whoever_asked_saying_how_far_along_it_is() {
+        let runtime = Arc::new(FakeRuntime::holding_pulls());
+        let service = service(&runtime);
+
+        let (asked, pull) = service.pull_image("github-official").await.unwrap();
+        let pulling = tokio::spawn(pull.expect("a pull to run"));
+        settled().await;
+        let half_way = official_state(&service).await;
+        runtime.release_pulls();
+        pulling.await.unwrap().unwrap();
+        let pulled = official_state(&service).await;
+
+        assert_eq!(
+            (asked.present, asked.pull),
+            (false, Some(ImagePull::Pulling(PullProgress::UNKNOWN)))
+        );
+        assert_eq!(
+            (half_way.present, half_way.pull),
+            (false, Some(ImagePull::Pulling(PullProgress::percent(50))))
+        );
+        assert_eq!((pulled.present, pulled.pull), (true, None));
+    }
+
+    #[tokio::test]
+    async fn joins_a_pull_under_way_rather_than_starting_another() {
+        let runtime = Arc::new(FakeRuntime::holding_pulls());
+        let service = service(&runtime);
+        let (_, first) = service.pull_image("github-official").await.unwrap();
+        let pulling = tokio::spawn(first.expect("a pull to run"));
+        settled().await;
+
+        let (joined, second) = service.pull_image("github-official").await.unwrap();
+        runtime.release_pulls();
+        pulling.await.unwrap().unwrap();
+
+        assert!(second.is_none());
+        assert_eq!(
+            joined.pull,
+            Some(ImagePull::Pulling(PullProgress::percent(50)))
+        );
+        assert_eq!(runtime.pulled(), [official()]);
+    }
+
+    #[tokio::test]
+    async fn pulls_again_an_image_the_runtime_has() {
+        let runtime = Arc::new(FakeRuntime::default());
+        let service = service(&runtime);
+        let (_, first) = service.pull_image("github-official").await.unwrap();
+        first.expect("a pull to run").await.unwrap();
+
+        let (asked, again) = service.pull_image("github-official").await.unwrap();
+        again.expect("a pull to run").await.unwrap();
+
+        assert!(asked.present);
+        assert_eq!(asked.pull, Some(ImagePull::Pulling(PullProgress::UNKNOWN)));
+        assert_eq!(runtime.pulled(), [official(), official()]);
+        assert_eq!(official_state(&service).await.pull, None);
+    }
+
+    #[tokio::test]
+    async fn says_why_the_last_pull_of_an_image_failed_until_it_is_pulled_again() {
+        let runtime = Arc::new(FakeRuntime::failing_pulls());
+        let service = service(&runtime);
+
+        let (_, pull) = service.pull_image("github-official").await.unwrap();
+        let ended = pull.expect("a pull to run").await;
+        let failed = official_state(&service).await;
+        let (again, _pull) = service.pull_image("github-official").await.unwrap();
+
+        assert!(matches!(ended, Err(RuntimeError::ImageUnavailable { .. })));
+        assert!(!failed.present);
+        assert_eq!(
+            failed.pull,
+            Some(ImagePull::Failed(
+                "the image github-official:latest could not be pulled: the registry is down"
+                    .to_owned()
+            ))
+        );
+        assert_eq!(again.pull, Some(ImagePull::Pulling(PullProgress::UNKNOWN)));
+    }
+
+    #[tokio::test]
+    async fn takes_a_pull_dropped_before_its_end_for_one_that_failed() {
+        let runtime = Arc::new(FakeRuntime::holding_pulls());
+        let service = service(&runtime);
+
+        let (_, pull) = service.pull_image("github-official").await.unwrap();
+        drop(pull);
+
+        assert_eq!(
+            official_state(&service).await.pull,
+            Some(ImagePull::Failed(
+                "the image github-official:latest could not be pulled: the pull was interrupted before it ended"
+                    .to_owned()
+            ))
+        );
+    }
+
+    #[tokio::test]
+    async fn refuses_to_pull_an_image_it_does_not_have() {
+        let runtime = Arc::new(FakeRuntime::default());
+
+        let refused = service(&runtime).pull_image("gitea").await;
+
+        assert!(matches!(refused, Err(RunnerError::UnknownImage(key)) if key == "gitea"));
+        assert!(runtime.pulled().is_empty());
+    }
+
+    #[tokio::test]
+    async fn cannot_say_which_images_a_runtime_out_of_reach_has() {
+        let runtime = Arc::new(FakeRuntime::unreachable());
+        let service = service(&runtime);
+
+        assert!(matches!(
+            service.image_states().await,
+            Err(RunnerError::Runtime(RuntimeError::Unreachable(_)))
+        ));
+        assert!(matches!(
+            service.pull_image("github-official").await,
+            Err(RunnerError::Runtime(RuntimeError::Unreachable(_)))
+        ));
+    }
+
+    #[tokio::test]
+    async fn waits_for_a_pull_of_its_image_under_way_before_creating_a_runner() {
+        let runtime = Arc::new(FakeRuntime::holding_pulls());
+        let service = service(&runtime);
+        let (_, pull) = service.pull_image("github-official").await.unwrap();
+        let pulling = tokio::spawn(pull.expect("a pull to run"));
+
+        let (created, ()) = tokio::join!(
+            service.create(command("https://github.com/otsobide/mindweaver", "builder")),
+            async {
+                settled().await;
+                assert!(
+                    runtime.launched().is_empty(),
+                    "created before its image was pulled"
+                );
+                runtime.release_pulls();
+            },
+        );
+        pulling.await.unwrap().unwrap();
+
+        assert!(created.is_ok());
+        assert_eq!(runtime.launched().len(), 1);
+        // The pull under way was the only one: none was started beside it.
+        assert_eq!(runtime.pulled(), [official()]);
+    }
+
+    #[tokio::test]
+    async fn creates_a_runner_once_the_pull_it_waited_for_came_to_nothing() {
+        let runtime = Arc::new(FakeRuntime::holding_pulls());
+        let service = service(&runtime);
+        let (_, pull) = service.pull_image("github-official").await.unwrap();
+
+        let (created, ()) = tokio::join!(
+            service.create(command("https://github.com/otsobide/mindweaver", "builder")),
+            async {
+                settled().await;
+                runtime.release_pulls();
+                drop(pull);
+            },
+        );
+
+        // The image is pulled as it would have been with no pull to wait for.
+        assert!(created.is_ok());
+        assert_eq!(runtime.pulled(), [official()]);
     }
 }

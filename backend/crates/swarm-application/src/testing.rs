@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::SystemTime;
 
 use async_trait::async_trait;
@@ -12,8 +12,8 @@ use swarm_domain::{
 };
 
 use crate::ports::{
-    EnvironmentVariable, ForgeAccount, ForgeError, ForgeRunner, LaunchSpec, RestartPolicy,
-    RunnerActivity, RunnerImage, RunnerRuntime, RuntimeError,
+    EnvironmentVariable, ForgeAccount, ForgeError, ForgeRunner, LaunchSpec, PullProgress,
+    RestartPolicy, RunnerActivity, RunnerImage, RunnerRuntime, RuntimeError,
 };
 
 /// A persistent runner of the scope at `url`, running, as a runtime would
@@ -121,6 +121,11 @@ impl RunnerImage for FakeImage {
 /// else is under way gets to run meanwhile, as it would while an engine
 /// answered. Nor does it read a log at once, and it records how much of
 /// each log it was asked for, and how many it was reading at a time.
+/// And like an engine, it has an image once it pulled it, and makes sure
+/// of one it has without pulling it again.
+///
+/// A pull asked for on its own can be held half-way, for a test to see
+/// what there is to see while an image is being pulled.
 #[derive(Default)]
 pub(crate) struct FakeRuntime {
     runners: Mutex<Vec<Runner>>,
@@ -133,6 +138,7 @@ pub(crate) struct FakeRuntime {
     log_reads: Mutex<Vec<u32>>,
     reading_logs: AtomicUsize,
     most_logs_read_at_once: AtomicUsize,
+    pulls_held: AtomicBool,
 }
 
 impl FakeRuntime {
@@ -194,6 +200,20 @@ impl FakeRuntime {
             runner.created_at(),
         )
         .with_exit_code(code);
+    }
+
+    /// A runtime whose pulls stop half-way, until
+    /// [`FakeRuntime::release_pulls`] lets them end.
+    pub(crate) fn holding_pulls() -> Self {
+        Self {
+            pulls_held: AtomicBool::new(true),
+            ..Self::default()
+        }
+    }
+
+    /// Lets the pulls held half-way go on to their end.
+    pub(crate) fn release_pulls(&self) {
+        self.pulls_held.store(false, Ordering::SeqCst);
     }
 
     pub(crate) fn pulled(&self) -> Vec<ImageReference> {
@@ -259,6 +279,9 @@ impl RunnerRuntime for FakeRuntime {
 
     async fn ensure_image(&self, image: &ImageReference) -> Result<(), RuntimeError> {
         tokio::task::yield_now().await;
+        if self.pulled.lock().unwrap().contains(image) {
+            return Ok(());
+        }
         if self.pulls_fail {
             return Err(RuntimeError::ImageUnavailable {
                 image: image.clone(),
@@ -330,6 +353,37 @@ impl RunnerRuntime for FakeRuntime {
         let lines = logs.get(&id).map_or(&[][..], Vec::as_slice);
         let from = lines.len().saturating_sub(tail.lines() as usize);
         Ok(lines[from..].to_vec())
+    }
+
+    /// An image is there once it was pulled.
+    async fn has_image(&self, image: &ImageReference) -> Result<bool, RuntimeError> {
+        if self.unreachable {
+            return Err(RuntimeError::Unreachable("no socket".to_owned()));
+        }
+        Ok(self.pulled.lock().unwrap().contains(image))
+    }
+
+    /// Pulls half of the image, waits there for as long as pulls are
+    /// held, then pulls the rest, or fails to.
+    async fn pull_image(
+        &self,
+        image: &ImageReference,
+        progress: &(dyn Fn(PullProgress) + Send + Sync),
+    ) -> Result<(), RuntimeError> {
+        tokio::task::yield_now().await;
+        progress(PullProgress::percent(50));
+        while self.pulls_held.load(Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
+        if self.pulls_fail {
+            return Err(RuntimeError::ImageUnavailable {
+                image: image.clone(),
+                reason: "the registry is down".to_owned(),
+            });
+        }
+        self.pulled.lock().unwrap().push(image.clone());
+        progress(PullProgress::percent(100));
+        Ok(())
     }
 }
 

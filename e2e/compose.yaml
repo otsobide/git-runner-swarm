@@ -55,3 +55,23 @@ services:
       GRS_GITHUB_TOKEN: e2e-github-token
       GRS_GITHUB_API: http://fake-github:8080
       RUST_LOG: info
+
+  # A second panel on the same Docker, for the tests of pulling an image:
+  # its runners' image is a small one a registry has, which those tests
+  # remove from Docker first. The image has bash, so a runner's container
+  # starts, and nothing of a runner, so the runner cannot register: the
+  # tests are done with it once it is created. It runs the image built
+  # for `panel`, rather than build the same again.
+  panel-pulls:
+    image: grs-e2e-panel
+    pull_policy: never
+    depends_on:
+      - panel
+    ports:
+      - "127.0.0.1:18093:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      GRS_GITHUB_IMAGE: bash:5.2
+      GRS_STOP_TIMEOUT: "2"
+      RUST_LOG: info

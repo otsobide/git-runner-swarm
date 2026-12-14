@@ -99,6 +99,10 @@ export function httpGateway(
     listForges() {
       return request<ForgeAccount[]>('/forges')
     },
+
+    pullImage(key) {
+      return request<RunnerImage>(`/images/${encodeURIComponent(key)}/pull`, { method: 'POST' })
+    },
   }
 }
 

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { effectScope, nextTick } from 'vue'
 
 import { GatewayError } from '../core/gateway'
-import type { Runner } from '../core/runner'
+import type { Runner, RunnerImage } from '../core/runner'
 import { aRunner, FakeGateway } from '../testing/fakeGateway'
 import { useRunners } from './useRunners'
 
@@ -197,7 +197,6 @@ describe('useRunners', () => {
     scope.stop()
   })
 
-
   it('knows whether the panel has an account on GitHub', async () => {
     const without = new FakeGateway()
     const withAccount = new FakeGateway()
@@ -225,5 +224,140 @@ describe('useRunners', () => {
     expect(state.account.value).toBe(false)
     expect(state.loadError.value).toBeNull()
     scope.stop()
+  })
+
+  describe('while an image is being pulled', () => {
+    /** The panel's state over a gateway whose one image Docker does not have, asking for images every 200 ms. */
+    async function withoutTheImage() {
+      const gateway = new FakeGateway()
+      const image = gateway.images[0]!
+      image.present = false
+      const scope = effectScope()
+      const state = scope.run(() => useRunners(gateway, 60_000, 200))!
+      await flushPromises()
+      const asked = () => gateway.calls.filter((call) => call === 'images').length
+      return { gateway, image, state, scope, asked }
+    }
+
+    it('asks for the images once, and not again while none is being pulled', async () => {
+      const { state, scope, asked } = await withoutTheImage()
+
+      await vi.advanceTimersByTimeAsync(2_000)
+
+      expect(asked()).toBe(1)
+      expect(state.images.value[0]).toMatchObject({ present: false, pull: null })
+      scope.stop()
+    })
+
+    it('keeps the image current until its pull has ended, and answers it as it then is', async () => {
+      const { gateway, image, state, scope, asked } = await withoutTheImage()
+      let pulled: RunnerImage | undefined
+
+      void state.pullImage('github-official').then((answered) => (pulled = answered))
+      await flushPromises()
+      expect(gateway.calls).toContain('pull github-official')
+      expect(state.images.value[0]?.pull).toEqual({ status: 'pulling', progress: null })
+
+      image.pull = { status: 'pulling', progress: 42 }
+      await vi.advanceTimersByTimeAsync(200)
+      expect(state.images.value[0]?.pull).toEqual({ status: 'pulling', progress: 42 })
+      expect(pulled).toBeUndefined()
+
+      Object.assign(image, { present: true, pull: null })
+      await vi.advanceTimersByTimeAsync(200)
+      expect(pulled).toMatchObject({ key: 'github-official', present: true, pull: null })
+      expect(state.images.value[0]).toMatchObject({ present: true, pull: null })
+
+      const askedByThen = asked()
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(asked()).toBe(askedByThen)
+      scope.stop()
+    })
+
+    it('answers an image whose pull failed with why', async () => {
+      const { image, state, scope } = await withoutTheImage()
+
+      const pulling = state.pullImage('github-official')
+      await flushPromises()
+      image.pull = { status: 'failed', error: 'the image could not be pulled: denied' }
+      await vi.advanceTimersByTimeAsync(200)
+
+      await expect(pulling).resolves.toMatchObject({
+        present: false,
+        pull: { status: 'failed', error: 'the image could not be pulled: denied' },
+      })
+      scope.stop()
+    })
+
+    it('lets a pull that cannot be asked for fail, for the form to say why', async () => {
+      const { gateway, state, scope, asked } = await withoutTheImage()
+      gateway.failWith = new GatewayError('the container engine cannot be reached: no socket', 503, null)
+
+      await expect(state.pullImage('github-official')).rejects.toMatchObject({ status: 503 })
+
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(asked()).toBe(1)
+      scope.stop()
+    })
+
+    it('follows a pull that was under way before the panel was opened', async () => {
+      const gateway = new FakeGateway()
+      const image = gateway.images[0]!
+      Object.assign(image, { present: false, pull: { status: 'pulling', progress: 10 } })
+      const scope = effectScope()
+      const state = scope.run(() => useRunners(gateway, 60_000, 200))!
+      await flushPromises()
+
+      image.pull = { status: 'pulling', progress: 60 }
+      await vi.advanceTimersByTimeAsync(200)
+
+      expect(state.images.value[0]?.pull).toEqual({ status: 'pulling', progress: 60 })
+      scope.stop()
+    })
+
+    it('does not take an answer sent for before the pull for how the pull ended', async () => {
+      const { gateway, state, scope } = await withoutTheImage()
+      let answerLate: () => void = () => {}
+      const listImages = gateway.listImages.bind(gateway)
+      gateway.listImages = async () => {
+        const before = await listImages()
+        await new Promise<void>((resolve) => (answerLate = resolve))
+        return before
+      }
+      let pulled: RunnerImage | undefined
+
+      void state.refreshImages()
+      await flushPromises()
+      gateway.listImages = listImages
+      void state.pullImage('github-official').then((answered) => (pulled = answered))
+      await flushPromises()
+      answerLate()
+      await flushPromises()
+
+      expect(pulled).toBeUndefined()
+      expect(state.images.value[0]?.pull).toEqual({ status: 'pulling', progress: null })
+      scope.stop()
+    })
+
+    it('keeps asking while the server cannot be reached, and no longer once its scope has ended', async () => {
+      const { gateway, image, state, scope, asked } = await withoutTheImage()
+      let pulled: RunnerImage | undefined
+      void state.pullImage('github-official').then((answered) => (pulled = answered))
+      await flushPromises()
+
+      gateway.failWith = new GatewayError('The panel’s server cannot be reached.', null, null)
+      await vi.advanceTimersByTimeAsync(200)
+      expect(state.loadError.value?.message).toBe('The panel’s server cannot be reached.')
+      expect(pulled).toBeUndefined()
+
+      Object.assign(image, { present: true, pull: { status: 'pulling', progress: 90 } })
+      await vi.advanceTimersByTimeAsync(200)
+      expect(state.images.value[0]?.pull).toEqual({ status: 'pulling', progress: 90 })
+
+      scope.stop()
+      const askedByThen = asked()
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(asked()).toBe(askedByThen)
+    })
   })
 })

@@ -9,4 +9,4 @@ pub use forge_account::{ForgeAccount, ForgeError, ForgeRunner};
 pub use runner_image::{
     EnvironmentVariable, LaunchSpec, OwnEngine, RestartPolicy, RunnerActivity, RunnerImage,
 };
-pub use runner_runtime::{RunnerRuntime, RuntimeError};
+pub use runner_runtime::{PullProgress, RunnerRuntime, RuntimeError};

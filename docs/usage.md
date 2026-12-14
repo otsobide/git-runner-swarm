@@ -199,12 +199,15 @@ is under [GPUs in jobs](#gpus-in-jobs).
 **Image.** The panel runs GitHub's official runner image,
 `ghcr.io/actions/actions-runner:latest` unless configured otherwise
 (`GRS_GITHUB_IMAGE`). When more images are configured, the form offers
-a choice.
+a choice. Under it, the form says whether Docker has the image yet,
+and, for one it has, offers to update it (see
+[Updating the image](#updating-the-image)).
 
 **Create runner** then:
 
-1. pulls the image, if Docker does not have it (the first time takes a
-   while: it is over 2 GB unpacked);
+1. pulls the image, if Docker does not have it. The first time takes a
+   few minutes (it is over 2 GB unpacked), and the form shows how far
+   along the pull is, as a bar and a percentage;
 2. for a runner given a Docker of its own, pulls that Docker's image
    too if it is missing, and creates and starts its container,
    `git-runner-swarm-<id>-docker`, with the volumes the two share;
@@ -212,12 +215,45 @@ a choice.
    it;
 4. the container registers the runner with GitHub, then waits for jobs.
 
+The pull depends on neither the form nor the browser: closing either
+leaves it going, and the form, opened again, shows it where it is. A
+runner is created only by a form still open when the image is there;
+one closed meanwhile has to be filled in again, and **Create runner**
+then waits for the pull under way. The percentage counts the image's
+layers, each the same whatever its size, so it does not advance evenly,
+and stays put for a while on a large layer.
+
+If the pull fails, the form says why, in Docker's words, and **Create
+runner** tries again: see [Troubleshooting](#troubleshooting).
+
 The runner appears in the panel at once; it shows as **Idle** under the
 repository's or organization's **Settings › Actions › Runners** a few
 seconds later. If it never does, see
 [Troubleshooting](#troubleshooting).
 
 The same is available to scripts through the [API](api.md#post-apirunners).
+
+### Updating the image
+
+Docker pulls an image once, and its tag then stays what it was that
+day: `latest`, weeks later, is not GitHub's latest. **Update image**, in
+the form, under the image, has Docker pull it again: Docker asks the
+registry what the tag names by now, and fetches what is new, while the
+form shows how far along it is. It says *The image is up to date* once
+done, whether or not there was anything new.
+
+Updating changes nothing for the runners there are: a runner keeps the
+image it was created from. To move one to the new image, delete it and
+create it again, with a new token. Runners created after the update run
+the new image.
+
+The runner program inside the image updates itself when GitHub releases
+a new version, as any self-hosted runner does. Updating the image
+brings the rest: the operating system and the tools around the runner.
+
+An image built on the host, which no registry has, cannot be updated
+this way: the pull fails, saying so, and the image stays as it was.
+Build it again instead.
 
 ## An account on GitHub
 
@@ -781,10 +817,16 @@ could not be asked for a token. It keeps trying every ten seconds.
 panel has that name for that URL, ignoring case. Choose another name, or
 delete the other runner first.
 
-**Creating a runner fails with *could not be pulled*.** Docker could not
-pull the image: check the host can reach the registry (`docker pull
+**Creating a runner, or updating the image, fails with *could not be
+pulled*.** Docker could not pull the image, and what follows is its
+reason: check the host can reach the registry (`docker pull
 ghcr.io/actions/actions-runner:latest`), and the image name if
-`GRS_GITHUB_IMAGE` is set.
+`GRS_GITHUB_IMAGE` is set. Then choose **Create runner**, or **Update
+image**, again. For an image built on this host, *denied* or *not
+found* means only that no registry has it: runners are created from it
+as Docker has it, and it cannot be updated from the panel. *The pull was
+interrupted*, or *stopped before the image was there*, means the panel
+was restarted while it pulled, and forgot the pull: ask for it again.
 
 **Creating a runner fails with *could not give the runner the host's
 GPUs*.** The host lacks a device

@@ -189,7 +189,8 @@ Nothing else in the backend knows anything about images.
    and punctuation, an empty log, and lines that tell nothing.
 
 The web panel needs no change: with more than one image, the form offers
-a choice between them, by their descriptions.
+a choice between them, by their descriptions, and pulls or updates the
+one chosen.
 
 ## Another forge: Gitea, Forgejo
 
@@ -301,7 +302,16 @@ An engine's adapter must:
   (`EngineAccess::Own`), holding what the runner's `LaunchSpec` says
   the two share (`own_engine`) at the same paths, started before the
   runner, stopped after it and removed with it, and listed as no
-  runner; or refuse to launch such a runner, saying it cannot.
+  runner; or refuse to launch such a runner, saying it cannot;
+- **say whether it has an image** (`has_image`), and **pull one when
+  asked** (`pull_image`) whether or not it has it, which is how an
+  image is updated. As it pulls, it tells the callback it is given how
+  far along the pull is, a `PullProgress`: in hundredths, never less
+  than it last said, and not at all for as long as the engine cannot
+  say. A pull that fails says why in the engine's own words, or its
+  registry's (`RuntimeError::ImageUnavailable`): the panel shows them
+  as they are. `ensure_image`, which creating a runner calls, pulls
+  only an image the engine lacks.
 
 Then add a value of `GRS_RUNTIME` for it in `swarm-server/src/config.rs`,
 and a branch in `runtime()` in `main.rs`. Its tests should mirror

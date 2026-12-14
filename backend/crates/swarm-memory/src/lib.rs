@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 use async_trait::async_trait;
-use swarm_application::ports::{LaunchSpec, RunnerRuntime, RuntimeError};
+use swarm_application::ports::{LaunchSpec, PullProgress, RunnerRuntime, RuntimeError};
 use swarm_domain::{
     ImageReference, LogLine, LogTail, Runner, RunnerDefinition, RunnerId, RunnerStatus,
 };
@@ -115,6 +115,22 @@ impl RunnerRuntime for InMemoryRuntime {
             Err(RuntimeError::NotFound(id))
         }
     }
+
+    /// An image is there once it was pulled.
+    async fn has_image(&self, image: &ImageReference) -> Result<bool, RuntimeError> {
+        Ok(self.images.lock().unwrap().contains(image))
+    }
+
+    /// There is nothing to fetch, so any image is pulled at once.
+    async fn pull_image(
+        &self,
+        image: &ImageReference,
+        progress: &(dyn Fn(PullProgress) + Send + Sync),
+    ) -> Result<(), RuntimeError> {
+        self.images.lock().unwrap().insert(image.clone());
+        progress(PullProgress::percent(100));
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -153,6 +169,24 @@ mod tests {
         runtime.ensure_image(&image).await.unwrap();
 
         assert!(runtime.has_image(&image));
+    }
+
+    #[tokio::test]
+    async fn has_an_image_once_it_is_pulled_which_is_at_once() {
+        let runtime = InMemoryRuntime::new();
+        let image = ImageReference::new("anything:at-all").unwrap();
+        let told = Mutex::new(Vec::new());
+
+        let before = RunnerRuntime::has_image(&runtime, &image).await.unwrap();
+        runtime
+            .pull_image(&image, &|progress| told.lock().unwrap().push(progress))
+            .await
+            .unwrap();
+        let after = RunnerRuntime::has_image(&runtime, &image).await.unwrap();
+
+        assert!(!before);
+        assert!(after);
+        assert_eq!(*told.lock().unwrap(), [PullProgress::percent(100)]);
     }
 
     #[tokio::test]

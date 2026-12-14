@@ -44,7 +44,10 @@ which is enough to see a container created, started, stopped, listed and
 removed, and they remove every container they create. Those of a
 runner's own Docker run its engine too, a privileged container of
 `docker:29-dind`, and remove it and its volumes: they need an engine
-that runs privileged containers.
+that runs privileged containers. The test of pulling takes another
+image, `busybox:1.36`, which it removes from the engine, pulls, pulls
+again, and removes: it needs the engine to reach Docker Hub, and no
+container of that image to be left on it.
 
 Worth knowing about:
 
@@ -82,12 +85,18 @@ Worth knowing about:
   it (over 2 GB), and a small image inside the runner's Docker, so it
   needs the network. No real job is run: that takes a runner
   registered with GitHub.
+- `swarm-docker/src/pull_progress.rs` holds the arithmetic of how far
+  along a pull is, tested on what Docker says of an image's layers:
+  one of unknown size, one already there, a download begun again, and
+  whole pulls as each of Docker's two image stores reports them.
 - `swarm-http/tests/` drives the router with requests, against the
-  in-memory runtime; `hosts.rs` there, with requests sent to names the
-  panel is not served as, and from pages of other sites; `login.rs`,
-  a panel given a password, as a browser that logs in and a script that
-  sends the password ask it, and as someone guessing does; `forge.rs`,
-  with a panel given an account that answers as each test has it.
+  in-memory runtime, and, for pulls, against one whose pulls stop part
+  of the way until the test lets them go; `hosts.rs` there, with
+  requests sent to names the panel is not served as, and from pages of
+  other sites; `login.rs`, a panel given a password, as a browser that
+  logs in and a script that sends the password ask it, and as someone
+  guessing does; `forge.rs`, with a panel given an account that answers
+  as each test has it.
 - `swarm-server/tests/server.rs` starts the binary as a process: that it
   reads its environment, refuses bad settings and an unreachable Docker,
   refuses what is sent to another name, checks a panel's health when
@@ -121,7 +130,9 @@ skipped unless `GRS_API` names the panel's API:
 GRS_API=http://127.0.0.1:8080/api npm run test:contract
 ```
 
-It only creates (and deletes) runners of owners starting `contract-`.
+It only creates (and deletes) runners of owners starting `contract-`,
+and pulls no image: it asks for one the panel does not have, and
+expects to be refused.
 
 ### End to end
 
@@ -145,10 +156,14 @@ Before the tests, Playwright:
 4. starts, from the same file, a third panel on the same Docker
    (`127.0.0.1:18092`) given an account on GitHub, and the stand-in for
    GitHub's API it is told to ask (`e2e/fake-github`, on
-   `127.0.0.1:18094`).
+   `127.0.0.1:18094`);
+5. starts a fourth panel from the image of the first, on
+   `127.0.0.1:18093`, told to run them from `bash:5.2`: an image Docker
+   Hub has, as it does not have the stand-in one, for the tests of
+   pulling.
 
 After them, it deletes the runners the tests created and stops the
-panel.
+panels.
 
 | File                  | What it tests                                                                                                     |
 | --------------------- | ----------------------------------------------------------------------------------------------------------------- |
@@ -162,6 +177,7 @@ panel.
 | `jobs.spec.ts`        | The job a runner is running, said in its row and by the API; **Stop** asking first, and declined; a runner at no job stopped at once; **Delete** saying what becomes of the job; a runner that prints its diagnostic log, as GitHub's image has them do, known to be at a job, unnamed. |
 | `github.spec.ts`      | The panel with an account on GitHub: a runner created with a token it asks GitHub for, removed from GitHub when deleted, shown with what GitHub says of it, and replaced after each job; and none of it on the panel without one. |
 | `own-docker.spec.ts`  | A runner given a Docker of its own from the form: its engine beside it and listed as no runner, what the two share, and stopping, starting and deleting acting on both, volumes included. |
+| `pulls.spec.ts`       | On the panel on `127.0.0.1:18093`: an image Docker lacks pulled from the form, which shows how far along the pull is, before the runner is created from it; an image Docker has pulled again, to update it. |
 
 **The stand-in runner image** is laid out like GitHub's (a `runner`
 user, `/home/runner`, `config.sh` and `run.sh`), so the panel's own
@@ -212,7 +228,7 @@ a Docker that also holds real runners.
 | Variable              | What it does                                                                                       |
 | --------------------- | -------------------------------------------------------------------------------------------------- |
 | `E2E_BROWSER_CHANNEL` | `chrome` to run the tests in an installed Google Chrome.                                            |
-| `E2E_BASE_URL`        | A panel already running, to test instead of starting one; the test that restarts the panel is skipped, and those of logging in. |
+| `E2E_BASE_URL`        | A panel already running, to test instead of starting one; the test that restarts the panel is skipped, and those of logging in and of pulling, which drive panels of their own. |
 | `E2E_KEEP`            | `1` to leave the panel running afterwards (as `make test/e2e` does, for the contract test).         |
 
 On failure, Playwright keeps a trace of the failing test in

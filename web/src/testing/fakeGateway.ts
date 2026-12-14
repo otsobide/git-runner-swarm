@@ -45,6 +45,8 @@ export const officialImage: RunnerImage = {
   forge: 'github',
   image: 'ghcr.io/actions/actions-runner:latest',
   description: 'GitHub’s official runner image',
+  present: true,
+  pull: null,
 }
 
 /**
@@ -55,10 +57,12 @@ export const officialImage: RunnerImage = {
  * the panel's state needs of them. `failWith` makes the next call fail.
  * Given a `password`, it refuses everything but the session's own calls
  * until logged in, as the API does.
+ * A pull asked for stays under way until a test ends it, by changing
+ * `images` as Docker would.
  */
 export class FakeGateway implements RunnersGateway {
   runners: Runner[]
-  images: RunnerImage[] = [officialImage]
+  images: RunnerImage[] = [copy(officialImage)]
   calls: string[] = []
   failWith: GatewayError | null = null
   /** What each runner has logged, by its id. */
@@ -87,7 +91,7 @@ export class FakeGateway implements RunnersGateway {
 
   async listImages(): Promise<RunnerImage[]> {
     this.record('images')
-    return this.images
+    return this.images.map(copy)
   }
 
   async createRunner(newRunner: NewRunner): Promise<Runner> {
@@ -132,11 +136,18 @@ export class FakeGateway implements RunnersGateway {
     return (this.logs[id] ?? []).slice(-lines).map((line) => ({ ...line }))
   }
 
+  async pullImage(key: string): Promise<RunnerImage> {
+    this.record(`pull ${key}`)
+    const image = this.images.find((image) => image.key === key)
+    if (image === undefined) throw new GatewayError(`there is no runner image \`${key}\``, 404, null)
+    image.pull = { status: 'pulling', progress: null }
+    return copy(image)
+  }
+
   async listForges(): Promise<ForgeAccount[]> {
     this.record('forges')
     return [{ forge: 'github', account: this.account }]
   }
-
 
   async session(): Promise<Session> {
     this.record('session', 'open')
@@ -176,9 +187,9 @@ export class FakeGateway implements RunnersGateway {
   }
 }
 
-/** The runner as a response would carry it: through JSON, so a copy of it. */
-function copy(runner: Runner): Runner {
-  return JSON.parse(JSON.stringify(runner)) as Runner
+/** What is answered as a response would carry it: through JSON, so a copy of it. */
+function copy<T>(answered: T): T {
+  return JSON.parse(JSON.stringify(answered)) as T
 }
 
 function clean(filters: RunnerFilters): Record<string, string> {

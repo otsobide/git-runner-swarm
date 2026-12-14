@@ -8,6 +8,7 @@ mod engine_socket;
 mod gpu_devices;
 mod labels;
 mod own_engine;
+mod pull_progress;
 mod runtime;
 
 pub use engine_socket::{EngineSocket, local_socket, socket_group};

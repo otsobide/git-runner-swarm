@@ -3,13 +3,16 @@
 //! runtime standing in for a container engine.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use serde_json::{Value, json};
-use swarm_application::ports::{LaunchSpec, RunnerImage, RunnerRuntime, RuntimeError};
+use swarm_application::ports::{
+    LaunchSpec, PullProgress, RunnerImage, RunnerRuntime, RuntimeError,
+};
 use swarm_application::{RunnerImages, RunnerService};
 use swarm_domain::{
     ImageReference, LogLine, LogStream, LogTail, Runner, RunnerDefinition, RunnerId,
@@ -92,6 +95,18 @@ impl RunnerRuntime for EngineDown {
     async fn logs(&self, _: RunnerId, _: LogTail) -> Result<Vec<LogLine>, RuntimeError> {
         down()
     }
+
+    async fn has_image(&self, _: &ImageReference) -> Result<bool, RuntimeError> {
+        down()
+    }
+
+    async fn pull_image(
+        &self,
+        _: &ImageReference,
+        _: &(dyn Fn(PullProgress) + Send + Sync),
+    ) -> Result<(), RuntimeError> {
+        down()
+    }
 }
 
 /// An engine that keeps runners in memory, where nothing runs and nothing
@@ -172,6 +187,18 @@ impl RunnerRuntime for Logging {
             .iter()
             .map(|line| LogLine::new(LogStream::Out, *line))
             .collect())
+    }
+
+    async fn has_image(&self, image: &ImageReference) -> Result<bool, RuntimeError> {
+        RunnerRuntime::has_image(&self.runners, image).await
+    }
+
+    async fn pull_image(
+        &self,
+        image: &ImageReference,
+        progress: &(dyn Fn(PullProgress) + Send + Sync),
+    ) -> Result<(), RuntimeError> {
+        self.runners.pull_image(image, progress).await
     }
 }
 
@@ -751,4 +778,282 @@ async fn answers_an_endpoint_it_does_not_have_in_json() {
 
     assert_eq!(answer.status, StatusCode::NOT_FOUND);
     assert_eq!(answer.body, json!({ "error": "there is no such endpoint" }));
+}
+
+/// An engine like the one kept in memory, but whose pulls take their
+/// time: each stops 40 hundredths of the way for as long as pulls are
+/// held, and then ends as its registry will have it, with the image or
+/// refused. It counts the pulls it was asked for.
+#[derive(Default)]
+struct SlowPulls {
+    engine: InMemoryRuntime,
+    held: AtomicBool,
+    refused: bool,
+    pulls: AtomicUsize,
+}
+
+impl SlowPulls {
+    fn held() -> Arc<Self> {
+        Arc::new(Self {
+            held: AtomicBool::new(true),
+            ..Self::default()
+        })
+    }
+
+    fn refused() -> Arc<Self> {
+        Arc::new(Self {
+            refused: true,
+            ..Self::default()
+        })
+    }
+
+    fn release(&self) {
+        self.held.store(false, Ordering::SeqCst);
+    }
+
+    fn pulls(&self) -> usize {
+        self.pulls.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl RunnerRuntime for SlowPulls {
+    async fn ping(&self) -> Result<(), RuntimeError> {
+        self.engine.ping().await
+    }
+
+    async fn ensure_image(&self, image: &ImageReference) -> Result<(), RuntimeError> {
+        if !self.engine.has_image(image) {
+            self.pull_image(image, &|_| {}).await?;
+        }
+        Ok(())
+    }
+
+    async fn launch(
+        &self,
+        runner: &RunnerDefinition,
+        spec: &LaunchSpec,
+    ) -> Result<Runner, RuntimeError> {
+        self.engine.launch(runner, spec).await
+    }
+
+    async fn list(&self) -> Result<Vec<Runner>, RuntimeError> {
+        self.engine.list().await
+    }
+
+    async fn find(&self, id: RunnerId) -> Result<Option<Runner>, RuntimeError> {
+        self.engine.find(id).await
+    }
+
+    async fn start(&self, id: RunnerId) -> Result<(), RuntimeError> {
+        self.engine.start(id).await
+    }
+
+    async fn stop(&self, id: RunnerId) -> Result<(), RuntimeError> {
+        self.engine.stop(id).await
+    }
+
+    async fn remove(&self, id: RunnerId) -> Result<(), RuntimeError> {
+        self.engine.remove(id).await
+    }
+
+    async fn logs(&self, id: RunnerId, tail: LogTail) -> Result<Vec<LogLine>, RuntimeError> {
+        self.engine.logs(id, tail).await
+    }
+
+    async fn has_image(&self, image: &ImageReference) -> Result<bool, RuntimeError> {
+        Ok(self.engine.has_image(image))
+    }
+
+    async fn pull_image(
+        &self,
+        image: &ImageReference,
+        progress: &(dyn Fn(PullProgress) + Send + Sync),
+    ) -> Result<(), RuntimeError> {
+        self.pulls.fetch_add(1, Ordering::SeqCst);
+        progress(PullProgress::percent(40));
+        while self.held.load(Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
+        if self.refused {
+            return Err(RuntimeError::ImageUnavailable {
+                image: image.clone(),
+                reason: "denied".to_owned(),
+            });
+        }
+        self.engine.pull_image(image, progress).await
+    }
+}
+
+/// The API over an engine whose pulls take their time.
+fn panel_on(engine: &Arc<SlowPulls>) -> Panel {
+    Panel {
+        router: router(engine.clone()),
+        runtime: Arc::new(InMemoryRuntime::new()),
+    }
+}
+
+impl Panel {
+    /// Asks for the image until `seen` is true of it: its pull goes on
+    /// apart from any request, and is seen only by asking again.
+    async fn image_once(&self, seen: impl Fn(&Value) -> bool) -> Value {
+        for _ in 0..500 {
+            let image = self.get("/api/images").await.body[0].clone();
+            if seen(&image) {
+                return image;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("the image never came to be as it was expected to");
+    }
+}
+
+#[tokio::test]
+async fn answers_whether_the_engine_has_each_image() {
+    let panel = panel();
+
+    let before = panel.get("/api/images").await;
+    panel
+        .created("https://github.com/otsobide/mindweaver", "builder")
+        .await;
+    let after = panel.get("/api/images").await;
+
+    assert_eq!(before.status, StatusCode::OK);
+    assert_eq!(before.body[0]["present"], false);
+    assert_eq!(before.body[0]["pull"], Value::Null);
+    assert_eq!(after.body[0]["present"], true);
+    assert_eq!(after.body[0]["pull"], Value::Null);
+}
+
+#[tokio::test]
+async fn pulls_an_image_when_asked_answering_at_once_while_the_pull_goes_on() {
+    let engine = SlowPulls::held();
+    let panel = panel_on(&engine);
+
+    let asked = panel.post("/api/images/github-official/pull", None).await;
+    let half_way = panel
+        .image_once(|image| image["pull"]["progress"] == 40)
+        .await;
+    engine.release();
+    let pulled = panel.image_once(|image| image["pull"].is_null()).await;
+
+    assert_eq!(asked.status, StatusCode::ACCEPTED);
+    assert_eq!(asked.body["key"], "github-official");
+    assert_eq!(asked.body["image"], "ghcr.io/actions/actions-runner:latest");
+    assert_eq!(asked.body["present"], false);
+    assert_eq!(
+        asked.body["pull"],
+        json!({ "status": "pulling", "progress": null })
+    );
+    assert_eq!(half_way["present"], false);
+    assert_eq!(pulled["present"], true);
+}
+
+#[tokio::test]
+async fn joins_a_pull_under_way_when_asked_for_the_same_image_again() {
+    let engine = SlowPulls::held();
+    let panel = panel_on(&engine);
+    panel.post("/api/images/github-official/pull", None).await;
+    panel
+        .image_once(|image| image["pull"]["progress"] == 40)
+        .await;
+
+    let again = panel.post("/api/images/github-official/pull", None).await;
+    engine.release();
+    panel.image_once(|image| image["pull"].is_null()).await;
+
+    assert_eq!(again.status, StatusCode::ACCEPTED);
+    assert_eq!(
+        again.body["pull"],
+        json!({ "status": "pulling", "progress": 40 })
+    );
+    assert_eq!(engine.pulls(), 1);
+}
+
+#[tokio::test]
+async fn pulls_again_an_image_the_engine_has() {
+    let engine = Arc::new(SlowPulls::default());
+    let panel = panel_on(&engine);
+    panel.post("/api/images/github-official/pull", None).await;
+    panel.image_once(|image| image["present"] == true).await;
+
+    let again = panel.post("/api/images/github-official/pull", None).await;
+    panel.image_once(|image| image["pull"].is_null()).await;
+
+    assert_eq!(again.status, StatusCode::ACCEPTED);
+    assert_eq!(again.body["present"], true);
+    assert_eq!(again.body["pull"]["status"], "pulling");
+    assert_eq!(engine.pulls(), 2);
+}
+
+#[tokio::test]
+async fn answers_why_the_last_pull_of_an_image_failed() {
+    let engine = SlowPulls::refused();
+    let panel = panel_on(&engine);
+
+    let asked = panel.post("/api/images/github-official/pull", None).await;
+    let failed = panel
+        .image_once(|image| image["pull"]["status"] == "failed")
+        .await;
+
+    assert_eq!(asked.status, StatusCode::ACCEPTED);
+    assert_eq!(failed["present"], false);
+    assert_eq!(
+        failed["pull"],
+        json!({
+            "status": "failed",
+            "error": "the image ghcr.io/actions/actions-runner:latest could not be pulled: denied",
+        })
+    );
+}
+
+#[tokio::test]
+async fn answers_not_found_for_the_pull_of_an_image_it_does_not_have() {
+    let panel = panel();
+
+    let answer = panel.post("/api/images/gitea-act-runner/pull", None).await;
+
+    assert_eq!(answer.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        answer.body,
+        json!({ "error": "there is no runner image `gitea-act-runner`" })
+    );
+}
+
+#[tokio::test]
+async fn cannot_say_what_images_an_engine_out_of_reach_has_nor_pull_one() {
+    let panel = Panel {
+        router: router(Arc::new(EngineDown)),
+        runtime: Arc::new(InMemoryRuntime::new()),
+    };
+
+    let listed = panel.get("/api/images").await;
+    let pulled = panel.post("/api/images/github-official/pull", None).await;
+
+    assert_eq!(listed.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(pulled.status, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn creates_a_runner_once_the_pull_of_its_image_under_way_has_ended() {
+    let engine = SlowPulls::held();
+    let panel = panel_on(&engine);
+    panel.post("/api/images/github-official/pull", None).await;
+
+    let (created, ()) = tokio::join!(
+        panel.post(
+            "/api/runners",
+            Some(runner("https://github.com/otsobide/mindweaver", "builder")),
+        ),
+        async {
+            panel
+                .image_once(|image| image["pull"]["progress"] == 40)
+                .await;
+            assert_eq!(panel.get("/api/runners").await.body, json!([]));
+            engine.release();
+        },
+    );
+
+    assert_eq!(created.status, StatusCode::CREATED);
+    assert_eq!(engine.pulls(), 1);
 }

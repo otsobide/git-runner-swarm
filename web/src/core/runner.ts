@@ -93,7 +93,20 @@ export interface RunnerImage {
   forge: Forge
   image: string
   description: string
+  /** Whether Docker has it, so a runner can be created from it at once. */
+  present: boolean
+  /** The pull the panel was last asked for of it; `null` when that ended well, or there was none. */
+  pull: ImagePull | null
 }
+
+/** A pull of an image: under way, and how far along, or failed, and why. */
+export type ImagePull =
+  | {
+      status: 'pulling'
+      /** Hundredths of the way, 0 to 100; `null` while Docker cannot say. */
+      progress: number | null
+    }
+  | { status: 'failed'; error: string }
 
 /** What a runner is to be created as, and the token it registers with. */
 export interface NewRunner {

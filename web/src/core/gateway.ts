@@ -23,6 +23,12 @@ export interface RunnersGateway {
   logOut(): Promise<void>
   /** The forges runners can be made for, and whether the panel has an account on each. */
   listForges(): Promise<ForgeAccount[]>
+  /**
+   * Has an image pulled, whether or not Docker has it, and answers the
+   * image as its pull begins. The pull goes on after the answer:
+   * `listImages` says how it is doing.
+   */
+  pullImage(key: string): Promise<RunnerImage>
 }
 
 /**

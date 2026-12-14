@@ -41,8 +41,9 @@ Open <http://localhost:8080>. Then, for each runner:
    the token, give the runner a name, and choose **Create runner**.
 3. In a workflow, pick it with `runs-on: self-hosted`, or by its labels.
 
-The panel pulls GitHub's runner image the first time it is needed, and
-the runner registers with GitHub as its container starts.
+The panel pulls GitHub's runner image the first time it is needed,
+showing how far along the pull is, and the runner registers with GitHub
+as its container starts.
 
 ## What it does
 

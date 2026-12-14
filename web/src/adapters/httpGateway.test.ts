@@ -115,6 +115,16 @@ describe('httpGateway', () => {
     expect(calls[0]?.method).toBe('DELETE')
   })
 
+  it('has an image pulled at its own path, and answers it as its pull begins', async () => {
+    const pulling = { key: 'github/official', present: false, pull: { status: 'pulling', progress: null } }
+    const { gateway: api, calls } = gateway(() => json(pulling, 202))
+
+    expect(await api.pullImage('github/official')).toEqual(pulling)
+
+    expect(calls.map((call) => `${call.method} ${call.url}`)).toEqual(['POST /api/images/github%2Fofficial/pull'])
+    expect(calls[0]?.body).toBeUndefined()
+  })
+
   it('fails with the API’s reason and the field it blames', async () => {
     const { gateway: api } = gateway(() =>
       json({ error: 'invalid URL: it names no owner or repository', field: 'URL' }, 422),

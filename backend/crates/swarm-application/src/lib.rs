@@ -9,10 +9,12 @@
 mod forge_view;
 mod images;
 pub mod ports;
+mod pulls;
 mod service;
 #[cfg(test)]
 mod testing;
 
 pub use forge_view::{ForgeStatus, ForgeView};
 pub use images::RunnerImages;
+pub use pulls::{ImagePull, ImagePullJob, ImageState};
 pub use service::{CreateRunner, RunnerError, RunnerService};

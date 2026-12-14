@@ -894,6 +894,7 @@ name = "swarm-memory"
 version = "0.3.0"
 dependencies = [
  "async-trait",
+ "futures-util",
  "swarm-application",
  "swarm-domain",
  "tokio",

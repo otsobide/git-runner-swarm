@@ -1,6 +1,7 @@
 //! The Docker runtime against a real engine: runners launched as
 //! `busybox` containers that sleep, which is enough to see them created,
-//! listed, stopped, started and removed the way runners would be.
+//! listed, stopped, started and removed the way runners would be, or
+//! that write lines, to see their logs read and followed.
 //!
 //! The tests that need an engine are ignored unless asked for:
 //! `cargo test -p swarm-docker -- --include-ignored`.
@@ -8,14 +9,17 @@
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixListener;
 use std::process::Command;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bollard::Docker;
 use bollard::models::RestartPolicyNameEnum;
 use bollard::query_parameters::InspectContainerOptions;
+use futures_util::{StreamExt, TryStreamExt};
 use swarm_application::ports::{
-    EnvironmentVariable, LaunchSpec, RestartPolicy, RunnerRuntime, RuntimeError,
+    EnvironmentVariable, LaunchSpec, LogRead, RestartPolicy, RunnerRuntime, RuntimeError,
 };
+use swarm_application::{FollowedLine, FollowedLines, RunnerImages, RunnerService};
 use swarm_docker::{DockerRuntime, EngineSocket, GpuDevices};
 use swarm_domain::{
     CpuLimit, EngineAccess, Forge, GpuAccess, ImageReference, LogLine, LogStream, LogTail, LogTime,
@@ -402,6 +406,109 @@ async fn reads_a_line_docker_logged_in_parts_as_the_one_line_it_is() {
     let texts: Vec<&str> = written.iter().map(LogLine::text).collect();
     assert_eq!(texts, ["a".repeat(40_000).as_str(), "after"]);
     assert!(written[0].time().is_some());
+}
+
+/// The next line followed, which must come within a few seconds.
+async fn next_line(lines: &mut FollowedLines) -> FollowedLine {
+    tokio::time::timeout(Duration::from_secs(5), lines.next())
+        .await
+        .expect("no line came")
+        .expect("the log ended")
+        .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs a Docker engine; run with --include-ignored"]
+async fn follows_a_runners_log_as_it_is_written_and_picks_up_where_it_got_to() {
+    let runtime = runtime();
+    let definition = definition("following");
+    let id = definition.id();
+    let _removed = Removed(id);
+    let mut spec = sleeping();
+    // A line a second, each saying which run of the container wrote it.
+    spec.command = [
+        "sh",
+        "-c",
+        "run=$(($(cat /tmp/runs 2>/dev/null || echo 0) + 1)); echo $run > /tmp/runs; \
+         line=0; while :; do line=$((line + 1)); echo \"run $run line $line\"; sleep 1; done",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    runtime
+        .ensure_image(&ImageReference::new(IMAGE).unwrap())
+        .await
+        .unwrap();
+    runtime.launch(&definition, &spec).await.unwrap();
+    let service = RunnerService::new(Arc::new(runtime.clone()), RunnerImages::default());
+    let waiting = Instant::now();
+    while runtime
+        .logs(id, LogTail::new(2).unwrap())
+        .await
+        .unwrap()
+        .len()
+        < 2
+    {
+        assert!(
+            waiting.elapsed() < Duration::from_secs(10),
+            "it logged nothing"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    // Its latest lines first, then each as it is written.
+    let mut following = service
+        .follow_logs(id, LogTail::new(2).unwrap(), None)
+        .await
+        .unwrap();
+    let earlier = [
+        next_line(&mut following).await,
+        next_line(&mut following).await,
+    ];
+    let written = next_line(&mut following).await;
+    let number = |line: &FollowedLine| -> u32 {
+        let text = line.line.text();
+        assert!(text.starts_with("run 1 line "), "{text}");
+        text["run 1 line ".len()..].parse().unwrap()
+    };
+    assert_eq!(number(&earlier[1]), number(&earlier[0]) + 1);
+    assert_eq!(number(&written), number(&earlier[1]) + 1);
+    assert!(earlier[0].cursor.unwrap().time() < written.cursor.unwrap().time());
+
+    // Its end, once it stops.
+    runtime.stop(id).await.unwrap();
+    let mut last = written;
+    let rest = tokio::time::timeout(Duration::from_secs(10), following.collect::<Vec<_>>())
+        .await
+        .expect("the log went on once the runner stopped");
+    for line in rest {
+        last = line.unwrap();
+    }
+    let whole: Vec<LogLine> = runtime
+        .stream_logs(id, LogRead::default())
+        .await
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+    assert_eq!(whole.last(), Some(&last.line));
+    assert!(whole.iter().all(|line| line.time().is_some()));
+
+    // Started again, followed from where it got to: the new run's lines,
+    // and none of the lines it had.
+    runtime.start(id).await.unwrap();
+    let mut resumed = service
+        .follow_logs(id, LogTail::new(100).unwrap(), last.cursor)
+        .await
+        .unwrap();
+    assert_eq!(next_line(&mut resumed).await.line.text(), "run 2 line 1");
+    assert_eq!(next_line(&mut resumed).await.line.text(), "run 2 line 2");
+
+    assert!(matches!(
+        runtime
+            .stream_logs(RunnerId::generate(), LogRead::default())
+            .await,
+        Err(RuntimeError::NotFound(_))
+    ));
 }
 
 #[tokio::test]

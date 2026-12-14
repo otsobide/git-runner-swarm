@@ -13,9 +13,11 @@ use bollard::query_parameters::{
     LogsOptionsBuilder, RemoveContainerOptions, StartContainerOptions, StopContainerOptions,
     WaitContainerOptions,
 };
-use futures_util::future::join_all;
+use futures_util::future::{self, join_all};
 use futures_util::{StreamExt, TryStreamExt};
-use swarm_application::ports::{LaunchSpec, RestartPolicy, RunnerRuntime, RuntimeError};
+use swarm_application::ports::{
+    LaunchSpec, LogLines, LogRead, RestartPolicy, RunnerRuntime, RuntimeError,
+};
 use swarm_domain::{
     ImageReference, LogLine, LogStream, LogTail, Runner, RunnerDefinition, RunnerId, RunnerStatus,
 };
@@ -371,6 +373,50 @@ impl RunnerRuntime for DockerRuntime {
         let beyond = lines.len().saturating_sub(tail.lines() as usize);
         lines.drain(..beyond);
         Ok(lines)
+    }
+
+    /// The container's log, from both its outputs, as Docker sends it:
+    /// each line with the time it was logged, the parts of a long line
+    /// joined. Following, Docker ends the log when the container stops,
+    /// and at once when it is not running.
+    async fn stream_logs(&self, id: RunnerId, read: LogRead) -> Result<LogLines, RuntimeError> {
+        let name = container_name(id);
+        // Docker says there is no such container only once the log is
+        // read; asked first, a runner that is not there is told from a
+        // log that ends.
+        self.docker
+            .inspect_container(&name, None::<InspectContainerOptions>)
+            .await
+            .map_err(|error| runner_error(id, error))?;
+        let since = read.since;
+        let options = LogsOptionsBuilder::new()
+            .stdout(true)
+            .stderr(true)
+            .timestamps(true)
+            .follow(read.follow)
+            .tail(
+                &read
+                    .tail
+                    .map_or_else(|| "all".to_owned(), |tail| tail.lines().to_string()),
+            )
+            // Docker counts whole seconds: the lines of the second `since`
+            // is in, logged before it, are left out below.
+            .since(
+                since
+                    .and_then(|since| i32::try_from(since.unix_seconds()).ok())
+                    .filter(|seconds| *seconds > 0)
+                    .unwrap_or(0),
+            )
+            .build();
+        Ok(lines_of(self.docker.logs(&name, Some(options)))
+            .try_filter(move |line| {
+                future::ready(match (since, line.time()) {
+                    (Some(since), Some(time)) => time >= since,
+                    _ => true,
+                })
+            })
+            .map_err(move |error| runner_error(id, error))
+            .boxed())
     }
 }
 

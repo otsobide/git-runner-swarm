@@ -1,5 +1,6 @@
 use async_trait::async_trait;
-use swarm_domain::{ImageReference, LogLine, LogTail, Runner, RunnerDefinition, RunnerId};
+use futures_util::stream::BoxStream;
+use swarm_domain::{ImageReference, LogLine, LogTail, LogTime, Runner, RunnerDefinition, RunnerId};
 use thiserror::Error;
 
 use crate::ports::LaunchSpec;
@@ -47,7 +48,33 @@ pub trait RunnerRuntime: Send + Sync {
     /// The latest lines a runner's container logged, as many as `tail`
     /// says at most, oldest first.
     async fn logs(&self, id: RunnerId, tail: LogTail) -> Result<Vec<LogLine>, RuntimeError>;
+
+    /// A runner's log, read as `read` says, as a stream of its lines,
+    /// oldest first: each with the time it was logged, if the runtime
+    /// records one, and a line the runtime keeps in parts put back
+    /// together. Following, the stream goes on with each line as it is
+    /// logged, and ends when the runner stops, at once if it is not
+    /// running; otherwise it ends with the latest line. Dropping it stops
+    /// the reading.
+    async fn stream_logs(&self, id: RunnerId, read: LogRead) -> Result<LogLines, RuntimeError>;
 }
+
+/// Which of a runner's log lines to read, and whether to go on with each
+/// line logged after them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LogRead {
+    /// Only the latest lines, as many as it says, before any are left out
+    /// for `since`; every line the runtime keeps when `None`.
+    pub tail: Option<LogTail>,
+    /// Leaves out the lines logged before this time.
+    pub since: Option<LogTime>,
+    /// Goes on with each line as it is logged, until the runner stops.
+    pub follow: bool,
+}
+
+/// A runner's log lines as they are read, oldest first: a stream, so a
+/// long log is never held whole, and a line can come as it is logged.
+pub type LogLines = BoxStream<'static, Result<LogLine, RuntimeError>>;
 
 /// Why a runtime could not do what it was asked.
 #[derive(Debug, Error)]

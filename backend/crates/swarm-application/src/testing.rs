@@ -5,13 +5,15 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 use async_trait::async_trait;
+use futures_util::stream::{self, StreamExt};
 use swarm_domain::{
-    Forge, ImageReference, LogLine, LogStream, LogTail, RegistrationToken, Runner,
+    Forge, ImageReference, LogLine, LogStream, LogTail, LogTime, RegistrationToken, Runner,
     RunnerDefinition, RunnerId, RunnerStatus,
 };
 
 use crate::ports::{
-    EnvironmentVariable, LaunchSpec, RestartPolicy, RunnerImage, RunnerRuntime, RuntimeError,
+    EnvironmentVariable, LaunchSpec, LogLines, LogRead, RestartPolicy, RunnerImage, RunnerRuntime,
+    RuntimeError,
 };
 
 /// A runner image that starts `<key>:latest` and passes the runner's name
@@ -74,6 +76,7 @@ pub(crate) struct FakeRuntime {
     pulled: Mutex<Vec<ImageReference>>,
     launched: Mutex<Vec<LaunchSpec>>,
     logs: Mutex<HashMap<RunnerId, Vec<LogLine>>>,
+    reads: Mutex<Vec<LogRead>>,
     pulls_fail: bool,
     unreachable: bool,
 }
@@ -117,6 +120,32 @@ impl FakeRuntime {
                 .into_iter()
                 .map(|line| LogLine::new(LogStream::Out, line)),
         );
+    }
+
+    /// Has a runner log `lines` to its standard output, each at the time
+    /// given, as RFC 3339 writes it, or at none.
+    pub(crate) fn logged_at<'a>(
+        &self,
+        id: RunnerId,
+        lines: impl IntoIterator<Item = (Option<&'a str>, &'a str)>,
+    ) {
+        self.logs
+            .lock()
+            .unwrap()
+            .entry(id)
+            .or_default()
+            .extend(lines.into_iter().map(|(time, text)| {
+                let line = LogLine::new(LogStream::Out, text);
+                match time {
+                    Some(time) => line.with_time(LogTime::parse(time).unwrap()),
+                    None => line,
+                }
+            }));
+    }
+
+    /// How each runner's log was asked to be read, in turn.
+    pub(crate) fn reads(&self) -> Vec<LogRead> {
+        self.reads.lock().unwrap().clone()
     }
 
     pub(crate) fn runner(&self, id: RunnerId) -> Option<Runner> {
@@ -225,5 +254,29 @@ impl RunnerRuntime for FakeRuntime {
         let lines = logs.get(&id).map_or(&[][..], Vec::as_slice);
         let from = lines.len().saturating_sub(tail.lines() as usize);
         Ok(lines[from..].to_vec())
+    }
+
+    /// What the runner logged, as `read` says; following, it ends with the
+    /// latest line, as the log of a runner that stops then.
+    async fn stream_logs(&self, id: RunnerId, read: LogRead) -> Result<LogLines, RuntimeError> {
+        if self.runner(id).is_none() {
+            return Err(RuntimeError::NotFound(id));
+        }
+        self.reads.lock().unwrap().push(read);
+        let logs = self.logs.lock().unwrap();
+        let lines = logs.get(&id).map_or(&[][..], Vec::as_slice);
+        let from = read
+            .tail
+            .map_or(0, |tail| lines.len().saturating_sub(tail.lines() as usize));
+        let read: Vec<Result<LogLine, RuntimeError>> = lines[from..]
+            .iter()
+            .filter(|line| match (read.since, line.time()) {
+                (Some(since), Some(time)) => time >= since,
+                _ => true,
+            })
+            .cloned()
+            .map(Ok)
+            .collect();
+        Ok(stream::iter(read).boxed())
     }
 }

@@ -24,6 +24,7 @@ using the panel's address, as the examples here do, needs nothing more.
 | `POST /api/runners/{id}/stop`  | Stops a runner.                                  | `200`, a runner  |
 | `DELETE /api/runners/{id}`     | Deletes a runner.                                | `204`, no body   |
 | `GET /api/runners/{id}/logs`   | The latest lines a runner logged.                | `200`            |
+| `POST /api/images/{key}/pull`  | Has an image pulled, or pulled again.            | `202`, an image  |
 
 ## A runner
 
@@ -107,7 +108,9 @@ as `healthy` or `unhealthy`.
     "key": "github-official",
     "forge": "github",
     "image": "ghcr.io/actions/actions-runner:latest",
-    "description": "GitHub's official runner image: the Actions runner on Ubuntu, and nothing else"
+    "description": "GitHub's official runner image: the Actions runner on Ubuntu, and nothing else",
+    "present": true,
+    "pull": null
   }
 ]
 ```
@@ -115,6 +118,74 @@ as `healthy` or `unhealthy`.
 `key` is what `POST /api/runners` takes as `image`; `image` is what is
 pulled, as `GRS_GITHUB_IMAGE` configures it. Each forge's default image
 comes first.
+
+| Field     | Type           | What it is                                                                                              |
+| --------- | -------------- | ------------------------------------------------------------------------------------------------------- |
+| `present` | boolean        | Whether Docker has the image: a runner is then created from it without a pull.                          |
+| `pull`    | object or null | The pull last asked for of it with [`POST /api/images/{key}/pull`](#post-apiimageskeypull), under way or failed; `null` when it ended well, or none was asked for. |
+
+A pull under way says how far along it is:
+
+```json
+{"status": "pulling", "progress": 42}
+```
+
+`progress` is in hundredths, 0 to 100, and never goes backwards. It is
+the share of the image's layers that are downloaded and extracted, each
+layer counting the same whatever its size, so it does not advance
+evenly. It is `null` until Docker starts on a layer, and all through the
+pull of an image that turns out to be up to date.
+
+A pull that failed says why, with Docker's reason, until the image is
+pulled again:
+
+```json
+{"status": "failed", "error": "the image ghcr.io/actions/actions-runner:latest could not be pulled: ..."}
+```
+
+The panel keeps its pulls in memory, and nowhere else: a panel started
+again has forgotten them, and answers `null`, with `present` as Docker
+then has the image. The pull `POST /api/runners` makes itself, of an
+image Docker lacks, is not shown here.
+
+Whether an image is there is asked of Docker each time, so the list is
+answered `503` when Docker cannot be reached.
+
+## `POST /api/images/{key}/pull`
+
+Has Docker pull an image, whether or not Docker has it, and answers at
+once, `202 Accepted`, with the image as `GET /api/images` answers it,
+its pull under way. The pull goes on in the panel after the answer,
+whatever becomes of whoever asked for it: `GET /api/images` says how far
+along it is, and how it ended.
+
+```sh
+curl -X POST http://localhost:8080/api/images/github-official/pull
+```
+
+```json
+{
+  "key": "github-official",
+  "forge": "github",
+  "image": "ghcr.io/actions/actions-runner:latest",
+  "description": "GitHub's official runner image: the Actions runner on Ubuntu, and nothing else",
+  "present": false,
+  "pull": {"status": "pulling", "progress": null}
+}
+```
+
+- Pulling an image Docker has **updates** it: Docker asks the registry
+  what the image's tag names by now, and fetches what it lacks of it.
+  Runners already created keep the image they were created from; those
+  created afterwards run the new one.
+- An image is pulled once at a time: asked for while it is being
+  pulled, the answer is that pull, as far along as it is, and no second
+  one is started.
+- A `key` that is no image's is answered `404`.
+
+The web panel pulls an image Docker lacks this way before it creates a
+runner from it, so that no request lasts the minutes a pull takes. A
+script need not: `POST /api/runners` pulls what is missing.
 
 ## `GET /api/runners`
 
@@ -171,6 +242,13 @@ Creates a runner and starts it, pulling its image first if Docker does
 not have it (the first pull of GitHub's image takes a while: it is over
 2 GB unpacked). The answer comes once the container has started; registering
 with GitHub happens in the container, after that.
+
+That pull is made within the request, and is dropped with it: where
+something between the script and the panel stops waiting after a while,
+a proxy for one, have the image pulled first with
+[`POST /api/images/{key}/pull`](#post-apiimageskeypull). If the image is
+being pulled already, the runner waits for that pull, rather than start
+another beside it.
 
 | Field       | Required | What it is                                                                                     |
 | ----------- | -------- | ---------------------------------------------------------------------------------------------- |
@@ -268,7 +346,7 @@ name`, `registration token`, `label`, `lifecycle`, `CPU limit`,
 | ------ | ------------------------------------------------------------------------------------------- |
 | `400`  | The body or the query is not what the endpoint takes: not JSON, or a missing or unknown field. |
 | `403`  | The request was sent to a name the panel is not served as, or by a page of another site.    |
-| `404`  | No runner has that id, or no endpoint has that path.                                        |
+| `404`  | No runner has that id, no image has that key, or no endpoint has that path.                 |
 | `409`  | Another runner already has that name for that URL.                                          |
 | `422`  | A value is invalid, or names an image that does not exist or serves another forge.         |
 | `502`  | Docker refused: the image could not be pulled, or the container not created or started.     |

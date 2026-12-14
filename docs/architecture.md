@@ -60,7 +60,7 @@ application only on the domain, and the adapters on the application.
 | `swarm-docker`      | driven adapter: runtime        | `swarm-application`, `bollard`                 |
 | `swarm-memory`      | driven adapter: runtime        | `swarm-application`                            |
 | `swarm-github`      | driven adapter: runner image   | `swarm-application`                            |
-| `swarm-http`        | driving adapter: API, web      | `swarm-application`, `axum`, `tower-http`      |
+| `swarm-http`        | driving adapter: API, web      | `swarm-application`, `axum`, `tower-http`, `tokio` |
 | `swarm-server`      | composition root (the binary)  | all of the above, `tokio`, `tracing`           |
 
 ### `swarm-domain`: what a runner is
@@ -113,8 +113,9 @@ Built from these:
 ### `swarm-application`: the use cases and their ports
 
 `RunnerService` holds one method per use case: `create`, `list`,
-`get`, `start`, `stop`, `delete`, `logs` and `health`. It needs two
-things from outside, declared as ports (`swarm_application::ports`):
+`get`, `start`, `stop`, `delete`, `logs`, `health`, `image_states` and
+`pull_image`. It needs two things from outside, declared as ports
+(`swarm_application::ports`):
 
 ```rust
 /// Where runners run and are kept.
@@ -129,6 +130,8 @@ pub trait RunnerRuntime: Send + Sync {
     async fn stop(&self, id: RunnerId) -> Result<(), RuntimeError>;
     async fn remove(&self, id: RunnerId) -> Result<(), RuntimeError>;
     async fn logs(&self, id: RunnerId, tail: LogTail) -> Result<Vec<LogLine>, RuntimeError>;
+    async fn has_image(&self, image: &ImageReference) -> Result<bool, RuntimeError>;
+    async fn pull_image(&self, image: &ImageReference, progress: &(dyn Fn(PullProgress) + Send + Sync)) -> Result<(), RuntimeError>;
 }
 
 /// How to start a container of one image so the runner in it registers.
@@ -165,6 +168,26 @@ Two rules live in the use cases, as no adapter could hold them:
   loops for a few seconds; with no panel open and nothing else listing,
   it loops until something does.
 
+**Pulling an image is a use case of its own**, apart from creating a
+runner, so that no request lasts the minutes a pull takes.
+`pull_image` notes that the image is being pulled, and hands back the
+pull itself: an `ImagePullJob`, a future for its caller to run. The
+application starts no task, having no async runtime to start one on,
+and a pull must outlive the request that asked for it; so it is the
+HTTP adapter that runs it, in a task of its own. As it runs, the pull
+keeps how far along it is, a `PullProgress` (hundredths of the way, or
+not known), and, at its end, why it failed if it did. `image_states`
+answers each image with that, and with whether the runtime has it. A
+pull asked for while the image is being pulled is that same pull, and
+`create` waits for one under way before it makes sure of its image.
+
+Pulls are the one thing kept in the service's memory rather than in
+Docker. Docker keeps images, and nothing of a pull under way, nor of
+one that failed; and a pull lives on the connection of the panel that
+asked Docker for it, and ends with that panel. So a panel started again
+has forgotten its pulls, and loses nothing by it: what they fetched is
+in Docker, and whether an image is there is asked of Docker each time.
+
 `RunnerError` says why a use case failed: no such runner, the name is
 taken in that scope, no such image, an image of another forge, no image
 for the forge, or a `RuntimeError` (the engine unreachable, an image it
@@ -180,9 +203,19 @@ The `RunnerRuntime` adapter for a Docker engine, through `bollard`.
 - **Connection**: as the Docker CLI connects, at `DOCKER_HOST` or the
   local socket; `ping` is called at start, so a panel that cannot reach
   Docker says so once and exits.
-- **Images**: pulled only when the engine lacks them, by name and tag
-  (`latest` when a reference has no tag, since asking for a bare name
-  pulls every tag), or by digest.
+- **Images**: pulled by name and tag (`latest` when a reference has no
+  tag, since asking for a bare name pulls every tag), or by digest: when
+  the engine lacks the image a runner is created from, and whenever a
+  pull is asked for, which is how an image whose tag has moved is
+  brought up to date.
+- **How far along a pull is**: Docker says only what becomes of each
+  layer, so one figure is made of that (`pull_progress.rs`): the share
+  of the layers' work that is done, half of a layer for its download
+  and half for its extraction, a layer Docker has already as done.
+  Every layer counts the same, since Docker says a layer's size only
+  once it downloads it: a figure in bytes would be unknown for most of
+  a pull, and fall back as sizes came to be known. It never goes
+  backwards, and is not known until Docker starts on a layer.
 - **Containers**: named `git-runner-swarm-<id>`, created with the spec's
   command, environment and restart policy, with Docker's `init` as
   PID 1 (to reap what jobs leave behind and pass signals on), and with
@@ -284,7 +317,8 @@ once it exits.
 
 A `RunnerRuntime` that keeps runners in a map and runs nothing: to try
 the panel without Docker (`GRS_RUNTIME=memory`), and to test the API
-without an engine.
+without an engine. It has an image once the image is pulled, which is
+at once.
 
 ### `swarm-http`: the API and the web panel
 
@@ -294,7 +328,9 @@ not files get `index.html`, so the panel loads at any URL. Requests and
 responses are DTOs of their own (`dto.rs`), translated into value
 objects at the edge. Unknown fields in a body or a query are refused, and
 `ApiError` maps each failure to a status and a body naming the field at
-fault (see [api.md](api.md#errors)).
+fault (see [api.md](api.md#errors)). A pull that is asked for is run in
+a task of its own, and its request answered as it begins: the pull ends
+whether or not anyone is left to hear of it.
 
 Before any of it, a request is checked for the names it carries
 (`hosts.rs`): it is answered only when sent to a name the panel is
@@ -319,6 +355,12 @@ exits 0 if that answers `200`, 1 with the reason if not.
 
 ## How a runner is created
 
+When Docker lacks the runner's image, the web panel first has it pulled,
+on its own (`POST /api/images/{key}/pull`), and shows how far along the
+pull is by asking for the images every second; it goes on to the steps
+below once the image is there. A script may leave that out: step 6
+pulls what is missing.
+
 1. The web panel posts the form to `POST /api/runners`.
 2. `swarm-http` turns the body into a `CreateRunner` command, building
    each value object. An invalid value is answered `422`, naming the
@@ -330,9 +372,10 @@ exits 0 if that answers `200`, 1 with the reason if not.
    here to the runner's launch, no other runner is created.
 5. The image adapter turns the definition and the token into a
    `LaunchSpec`.
-6. The runtime pulls the image if Docker lacks it, finds the groups of
-   the GPUs' devices if the runner is given them, creates the container
-   with the spec and the definition's labels, and starts it.
+6. Once any pull of the image under way has ended, the runtime pulls
+   the image if Docker lacks it, finds the groups of the GPUs' devices
+   if the runner is given them, creates the container with the spec and
+   the definition's labels, and starts it.
 7. The container's script registers the runner with GitHub and runs it.
    The API answers `201` with the runner as Docker now reports it.
 
@@ -362,11 +405,14 @@ web/src/
   filters' options) and the matching ones (for the racks). A generation
   counter drops answers that arrive after the filters changed. Actions
   mark their runner busy until they finish; a failure becomes a notice.
+  The images are asked for once, again each time the form is opened,
+  and every second while one of them is being pulled, never otherwise.
 - **Components.** `SwarmStrip` (every runner's lamp and the counts),
   `FilterBar`, `OwnerRack` (one owner's runners), `RunnerRow` (one
   runner, with its actions and an inline delete confirmation),
   `StatusLamp`, `CreateRunnerPanel` (the form, as a dialog that
-  marks the field the API blames), and `RunnerLogs` (a runner's latest
+  marks the field the API blames, and has the image pulled first when
+  Docker lacks it), and `RunnerLogs` (a runner's latest
   log lines, kept current by `state/useRunnerLogs.ts` while open).
 - **Design.** Colour means status and nothing else: the lamps are the
   only saturated things on the page, so a runner in trouble is the first
@@ -377,7 +423,8 @@ web/src/
 - **Accessibility.** Every field has a label; the status is always in
   words beside its lamp, which is hidden from screen readers; the form
   moves focus to the first field, closes on Escape and hands focus back;
-  changes are announced; animations stop under reduced motion.
+  changes are announced, a pull by the quarter rather than at every
+  step of its bar; animations stop under reduced motion.
 
 ## The image
 
@@ -406,6 +453,10 @@ way (see [security.md](security.md)).
   panel can never disagree with Docker about which runners exist. The
   cost is that a runner's definition is fixed at creation, and the
   panel only knows what labels can hold.
+- **Pulls in memory.** How a pull is doing is nowhere in Docker, so the
+  panel keeps it, for as long as it runs. A panel restarted while it
+  pulls has forgotten the pull, which ended with it, and has to be
+  asked for it again.
 - **No forge credentials.** The panel is given a registration token per
   runner, never a GitHub token. So it cannot remove a runner's
   registration when the runner is deleted, nor fetch tokens itself:

@@ -112,15 +112,17 @@ The image GitHub runners are created from. It must be GitHub's official
 runner image or one laid out like it: the runner in `/home/runner`, with
 its `config.sh` and `run.sh`, and `bash`.
 
-The panel pulls an image only when Docker does not have it, and a
-runner keeps the image it was created from. So:
+The panel pulls an image when Docker does not have it, and again only
+when asked to, with **Update image** in the form a runner is created
+from (see [usage.md](usage.md#updating-the-image)). A runner keeps the
+image it was created from. So:
 
 - changing the variable changes the image of runners created afterwards,
   not of existing ones;
-- `latest` is pulled once and does not move by itself: `docker pull` it
-  again, then recreate runners, to move them to a newer image. (The
-  runner program inside updates itself when GitHub releases a new
-  version, as any self-hosted runner does.)
+- `latest` is pulled once and does not move by itself: update the
+  image, then delete runners and create them again, to move them to a
+  newer one. (The runner program inside updates itself when GitHub
+  releases a new version, as any self-hosted runner does.)
 
 **Pinning a version**, so every runner runs the same one:
 
@@ -152,8 +154,9 @@ docker build -t my-runner:1 .
 ```
 
 and set `GRS_GITHUB_IMAGE: my-runner:1`. An image Docker already has is
-used as it is, never pulled, so an image built on the host needs no
-registry.
+used as it is, and not pulled to create a runner, so an image built on
+the host needs no registry. It cannot be updated from the panel, which
+would pull it: build it again instead.
 
 ## `GRS_STOP_TIMEOUT`
 

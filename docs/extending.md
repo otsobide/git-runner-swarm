@@ -100,7 +100,8 @@ registers. Nothing else in the backend knows anything about images.
    does.
 
 The web panel needs no change: with more than one image, the form offers
-a choice between them, by their descriptions.
+a choice between them, by their descriptions, and pulls or updates the
+one chosen.
 
 ## Another forge: Gitea, Forgejo
 
@@ -153,7 +154,16 @@ An engine's adapter must:
   exited**, with that exit code and not to be restarted: it is how a
   runner that could not register is taken out of its restarts;
 - **say whether the engine answers** (`ping`), which is what the
-  panel's health is.
+  panel's health is;
+- **say whether it has an image** (`has_image`), and **pull one when
+  asked** (`pull_image`) whether or not it has it, which is how an
+  image is updated. As it pulls, it tells the callback it is given how
+  far along the pull is, a `PullProgress`: in hundredths, never less
+  than it last said, and not at all for as long as the engine cannot
+  say. A pull that fails says why in the engine's own words, or its
+  registry's (`RuntimeError::ImageUnavailable`): the panel shows them
+  as they are. `ensure_image`, which creating a runner calls, pulls
+  only an image the engine lacks.
 
 Then add a value of `GRS_RUNTIME` for it in `swarm-server/src/config.rs`,
 and a branch in `runtime()` in `main.rs`. Its tests should mirror

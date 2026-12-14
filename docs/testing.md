@@ -41,7 +41,10 @@ Tests that need a Docker engine are marked `#[ignore]`, so `cargo test`
 passes anywhere; `make test/backend` and CI run them with
 `--include-ignored`. They run `busybox:1.37` containers that sleep,
 which is enough to see a container created, started, stopped, listed and
-removed, and they remove every container they create.
+removed, and they remove every container they create. The test of
+pulling takes another image, `busybox:1.36`, which it removes from the
+engine, pulls, pulls again, and removes: it needs the engine to reach
+Docker Hub, and no container of that image to be left on it.
 
 Worth knowing about:
 
@@ -54,9 +57,15 @@ Worth knowing about:
   register when it cannot, even stopped while it tries.
 - `swarm-docker/tests/docker_runtime.rs` runs the Docker runtime against
   the engine.
+- `swarm-docker/src/pull_progress.rs` holds the arithmetic of how far
+  along a pull is, tested on what Docker says of an image's layers:
+  one of unknown size, one already there, a download begun again, and
+  whole pulls as each of Docker's two image stores reports them.
 - `swarm-http/tests/` drives the router with requests, against the
-  in-memory runtime; `hosts.rs` there, with requests sent to names the
-  panel is not served as, and from pages of other sites.
+  in-memory runtime, and, for pulls, against one whose pulls stop part
+  of the way until the test lets them go; `hosts.rs` there, with
+  requests sent to names the panel is not served as, and from pages of
+  other sites.
 - `swarm-server/tests/server.rs` starts the binary as a process: that it
   reads its environment, refuses bad settings and an unreachable Docker,
   refuses what is sent to another name, checks a panel's health when
@@ -86,7 +95,9 @@ skipped unless `GRS_API` names the panel's API:
 GRS_API=http://127.0.0.1:8080/api npm run test:contract
 ```
 
-It only creates (and deletes) runners of owners starting `contract-`.
+It only creates (and deletes) runners of owners starting `contract-`,
+and pulls no image: it asks for one the panel does not have, and
+expects to be refused.
 
 ### End to end
 
@@ -103,10 +114,13 @@ Before the tests, Playwright:
 2. builds the panel from the repository's `Dockerfile` and starts it with
    `e2e/compose.yaml` (Compose project `grs-e2e`, on
    `127.0.0.1:18090`), given the host's Docker and told to run GitHub
-   runners from the stand-in image.
+   runners from the stand-in image;
+3. starts a second panel from the same image, on `127.0.0.1:18093`,
+   told to run them from `bash:5.2`: an image Docker Hub has, as it
+   does not have the stand-in one, for the tests of pulling.
 
 After them, it deletes the runners the tests created and stops the
-panel.
+panels.
 
 | File                  | What it tests                                                                                                     |
 | --------------------- | ----------------------------------------------------------------------------------------------------------------- |
@@ -116,6 +130,7 @@ panel.
 | `statuses.spec.ts`    | A runner that cannot register, shown as one and stopped rather than restarted, and a runner finishing its one job. |
 | `persistence.spec.ts` | Runners outliving the panel: restarted, it finds them again.                                                      |
 | `logs.spec.ts`        | A runner's logs from its row: what its container wrote, kept current while open, and why a runner failed.         |
+| `pulls.spec.ts`       | On the second panel: an image Docker lacks pulled from the form, which shows how far along the pull is, before the runner is created from it; an image Docker has pulled again, to update it. |
 
 **The stand-in runner image** is laid out like GitHub's (a `runner`
 user, `/home/runner`, `config.sh` and `run.sh`), so the panel's own
@@ -139,7 +154,7 @@ a Docker that also holds real runners.
 | Variable              | What it does                                                                                       |
 | --------------------- | -------------------------------------------------------------------------------------------------- |
 | `E2E_BROWSER_CHANNEL` | `chrome` to run the tests in an installed Google Chrome.                                            |
-| `E2E_BASE_URL`        | A panel already running, to test instead of starting one; the test that restarts the panel is skipped. |
+| `E2E_BASE_URL`        | A panel already running, to test instead of starting one; the tests that restart the panel, or drive the second one, are skipped. |
 | `E2E_KEEP`            | `1` to leave the panel running afterwards (as `make test/e2e` does, for the contract test).         |
 
 On failure, Playwright keeps a trace of the failing test in

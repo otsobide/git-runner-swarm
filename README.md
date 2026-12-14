@@ -11,7 +11,8 @@ and which are failing, and start, stop or delete them.
 
 - **Creates runners** for a repository, or for every repository of an
   organization, with labels, taking job after job or a single job each.
-  It pulls GitHub's runner image the first time it is needed.
+  It pulls GitHub's runner image the first time it is needed, showing
+  how far along the pull is, and again when asked to update it.
 - **Shows every runner**, grouped by organization or user, each with a
   status lamp: running, restarting, failed, stopped.
 - **Starts, stops and deletes** runners, and finds them by name, URL,

@@ -49,7 +49,7 @@ pub use runner_id::RunnerId;
 pub use runner_label::{RunnerLabel, RunnerLabels};
 pub use runner_lifecycle::RunnerLifecycle;
 pub use runner_limits::RunnerLimits;
-pub use runner_log::{LogLine, LogStream, LogTail};
+pub use runner_log::{LogCursor, LogLine, LogStream, LogTail};
 pub use runner_name::RunnerName;
 pub use runner_scope::{RunnerScope, ScopeKind};
 pub use runner_status::RunnerStatus;

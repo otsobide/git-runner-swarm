@@ -1,17 +1,28 @@
 <script setup lang="ts">
-import { nextTick, onMounted, ref, useId, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, useId, watch } from 'vue'
 
 import type { RunnersGateway } from '../core/gateway'
-import { LOG_LINES, type Runner } from '../core/runner'
-import { useRunnerLogs } from '../state/useRunnerLogs'
+import type { Runner } from '../core/runner'
+import { type LogConnection, MAX_SHOWN_LINES, useRunnerLogs } from '../state/useRunnerLogs'
 
 const props = defineProps<{ runner: Runner; gateway: RunnersGateway }>()
 const emit = defineEmits<{ close: [] }>()
 
-const { lines, loading, error } = useRunnerLogs(props.gateway, props.runner.id)
+const { lines, loading, error, connection } = useRunnerLogs(props.gateway, () => props.runner)
 const id = useId()
 const log = ref<HTMLElement | null>(null)
 const closeButton = ref<HTMLButtonElement | null>(null)
+const showTimes = ref(true)
+const download = computed(() => props.gateway.runnerLogDownloadUrl(props.runner.id))
+
+/** How the log reaches the page, in words. */
+const connectionText: Record<LogConnection, string> = {
+  connecting: '',
+  live: 'Live: lines appear as the runner writes them.',
+  reconnecting: 'The connection dropped. Reconnecting…',
+  stopped: 'The runner has stopped. Its lines appear here again once it runs.',
+  polling: 'Read again every few seconds, as this connection does not pass a live log on.',
+}
 
 onMounted(() => closeButton.value?.focus())
 
@@ -41,12 +52,23 @@ watch(lines, async () => {
         <div>
           <h2 :id="`${id}-title`" class="title">Logs of {{ runner.name }}</h2>
           <p :id="`${id}-about`" class="about">
-            Its last {{ LOG_LINES }} lines: the runner registering and connecting, then the jobs it runs. Kept
-            current every few seconds.
+            Its latest lines, then each line as it is written: the runner registering and connecting, then the jobs
+            it runs. The last {{ MAX_SHOWN_LINES.toLocaleString('en') }} lines stay here; Download has the whole log.
           </p>
         </div>
-        <button ref="closeButton" class="button" type="button" @click="emit('close')">Close</button>
+        <div class="actions">
+          <a class="button download" :href="download" download>Download</a>
+          <button ref="closeButton" class="button" type="button" @click="emit('close')">Close</button>
+        </div>
       </header>
+
+      <div class="bar">
+        <p class="quiet" role="status">{{ connectionText[connection] }}</p>
+        <label class="toggle">
+          <input v-model="showTimes" type="checkbox" />
+          Show times
+        </label>
+      </div>
 
       <p v-if="error" class="failure" role="alert">
         {{ error.message }} The panel keeps trying every few seconds.
@@ -54,7 +76,7 @@ watch(lines, async () => {
 
       <p v-if="loading" class="quiet">Reading the log…</p>
       <p v-else-if="lines.length === 0 && error === null" class="quiet">It has logged nothing yet.</p>
-      <pre v-else-if="lines.length > 0" ref="log" class="log mono" tabindex="0" :aria-label="`Log of ${runner.name}`"><span v-for="(line, index) in lines" :key="index" :class="['line', `line--${line.stream}`]">{{ line.text }}{{ '\n' }}</span></pre>
+      <pre v-else-if="lines.length > 0" ref="log" class="log mono" tabindex="0" :aria-label="`Log of ${runner.name}`"><span v-for="line in lines" :key="line.key" :class="['line', `line--${line.stream}`]"><time v-if="showTimes && line.time !== null" class="time" :datetime="line.time" :title="line.moment ?? undefined">{{ line.clock }} </time>{{ line.text }}{{ '\n' }}</span></pre>
     </section>
   </div>
 </template>
@@ -94,6 +116,33 @@ watch(lines, async () => {
   overflow-wrap: anywhere;
 }
 
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+.download {
+  text-decoration: none;
+}
+
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+}
+
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-small);
+  cursor: pointer;
+}
+
 .about,
 .quiet {
   max-width: 40rem;
@@ -120,6 +169,10 @@ watch(lines, async () => {
   line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.time {
+  color: var(--ink-soft);
 }
 
 @keyframes slide-in {

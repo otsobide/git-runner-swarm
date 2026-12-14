@@ -120,16 +120,16 @@ export class FakeGateway implements RunnersGateway {
    * Follows a runner's log, a moment after it is asked, as a stream
    * would: its latest lines, or those after `from.after`, each line's
    * cursor its place in the runner's log, then the lines `log` has it
-   * log. `failWith` makes the log unavailable.
+   * log, until `endLog`; the log of a runner not running ends at once.
+   * The log of a runner it does not have cannot be followed.
    */
   followRunnerLogs(id: string, from: LogFollowing, follower: LogFollower): () => void {
     this.calls.push(`follow ${id}${from.after ? ` after ${from.after}` : ''}`)
-    const failure = this.failWith
-    this.failWith = null
     let following = true
     void Promise.resolve().then(() => {
+      const runner = this.runners.find((runner) => runner.id === id)
       if (!following || !this.followsLogs) return
-      if (failure !== null || !this.runners.some((runner) => runner.id === id)) {
+      if (runner === undefined) {
         following = false
         follower.onUnavailable()
         return
@@ -139,6 +139,7 @@ export class FakeGateway implements RunnersGateway {
       const lines = this.logs[id] ?? []
       const first = from.after ? Number(from.after) + 1 : Math.max(0, lines.length - from.lines)
       lines.slice(first).forEach((line, index) => follower.onLine({ ...line }, String(first + index)))
+      if (runner.status !== 'running') this.endLog(id)
     })
     return () => {
       following = false

@@ -53,6 +53,30 @@ export interface LogLine {
 /** How many of a runner's latest log lines the panel shows. */
 export const LOG_LINES = 200
 
+/** When a line was logged, as a clock in this browser's time zone shows it: `08:07:20`. */
+export function logClock(time: string): string {
+  const date = new Date(time)
+  return [date.getHours(), date.getMinutes(), date.getSeconds()]
+    .map((part) => String(part).padStart(2, '0'))
+    .join(':')
+}
+
+const moment = new Intl.DateTimeFormat(undefined, {
+  year: 'numeric',
+  month: 'short',
+  day: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  fractionalSecondDigits: 3,
+  hourCycle: 'h23',
+})
+
+/** When a line was logged, day and time to the millisecond, in this browser's time zone. */
+export function logMoment(time: string): string {
+  return moment.format(new Date(time))
+}
+
 /** A runner image runners can be created from. */
 export interface RunnerImage {
   key: string

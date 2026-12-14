@@ -10,6 +10,8 @@ import {
   isFiltering,
   labelsOf,
   limitsText,
+  logClock,
+  logMoment,
   memoryText,
   ownersOf,
   repositoriesOf,
@@ -200,5 +202,22 @@ describe('what a runner may use of its host', () => {
     expect(limitsText(runner({ cpus: '0.5' }))).toBe('Up to 0.5 CPUs')
     expect(limitsText(runner({ memory: '512m' }))).toBe('Up to 512 MiB of memory')
     expect(limitsText(runner())).toBeNull()
+  })
+})
+
+describe('when a line was logged', () => {
+  const time = '2026-11-10T07:07:20.123Z'
+  const date = new Date(time)
+  const two = (part: number) => String(part).padStart(2, '0')
+
+  it('reads as a clock in this time zone', () => {
+    expect(logClock(time)).toBe(`${two(date.getHours())}:${two(date.getMinutes())}:${two(date.getSeconds())}`)
+    expect(logClock(time)).toMatch(/^\d\d:\d\d:\d\d$/)
+  })
+
+  it('reads in full with its day and its millisecond', () => {
+    expect(logMoment(time)).toContain(String(date.getFullYear()))
+    expect(logMoment(time)).toContain(logClock(time))
+    expect(logMoment(time)).toContain('123')
   })
 })

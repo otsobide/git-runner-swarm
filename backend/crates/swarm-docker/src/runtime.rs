@@ -1,4 +1,5 @@
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use async_trait::async_trait;
@@ -12,10 +13,11 @@ use bollard::models::{
 use bollard::query_parameters::{
     CreateContainerOptions, CreateImageOptions, InspectContainerOptions, ListContainersOptions,
     ListVolumesOptions, LogsOptionsBuilder, RemoveContainerOptions, RemoveVolumeOptions,
-    StartContainerOptions, StopContainerOptions, WaitContainerOptions,
+    RestartContainerOptions, StartContainerOptions, StopContainerOptions, WaitContainerOptions,
 };
 use futures_util::StreamExt;
 use futures_util::future::join_all;
+use futures_util::lock::Mutex;
 use swarm_application::ports::{LaunchSpec, OwnEngine, RestartPolicy, RunnerRuntime, RuntimeError};
 use swarm_domain::{
     ImageReference, LogLine, LogStream, LogTail, Runner, RunnerDefinition, RunnerId, RunnerStatus,
@@ -42,6 +44,9 @@ pub struct DockerRuntime {
     gpus: GpuDevices,
     /// The image the engines of runners' own run.
     engine_image: ImageReference,
+    /// Held while the runners their own engines left behind are restarted,
+    /// so that lists asked for at once do not restart one twice.
+    rejoining: Arc<Mutex<()>>,
 }
 
 impl DockerRuntime {
@@ -75,6 +80,7 @@ impl DockerRuntime {
             engine_socket: EngineSocket::default(),
             gpus: GpuDevices::default(),
             engine_image: own_engine::default_image(),
+            rejoining: Arc::new(Mutex::new(())),
         }
     }
 
@@ -467,6 +473,94 @@ impl DockerRuntime {
             );
         }
     }
+
+    /// Restarts the runners their own engines have left behind.
+    ///
+    /// A runner given an engine of its own is in that engine's network.
+    /// When the engine's container is restarted without it, by its
+    /// restart policy once the engine failed, or by hand, the network the
+    /// runner joined is gone: the runner runs on, cut off from its forge,
+    /// and would for as long as it is left to. Docker restarts nothing
+    /// for that, so every list looks for such runners, and restarts them
+    /// into the network their engines now have.
+    ///
+    /// No list fails for it: what goes wrong is logged, and the next list
+    /// looks again.
+    async fn rejoin_restarted_engines(&self) {
+        let Some(_rejoining) = self.rejoining.try_lock() else {
+            return;
+        };
+        let options = ListContainersOptions {
+            filters: Some(HashMap::from([
+                ("label".to_owned(), vec![labels::ENGINE_OF.to_owned()]),
+                ("status".to_owned(), vec!["running".to_owned()]),
+            ])),
+            ..ListContainersOptions::default()
+        };
+        let engines = match self.docker.list_containers(Some(options)).await {
+            Ok(engines) => engines,
+            Err(error) => {
+                tracing::warn!(
+                    "could not look for runners left behind by their own engines: {error}"
+                );
+                return;
+            }
+        };
+        let runners: BTreeSet<RunnerId> = engines
+            .iter()
+            .filter_map(|engine| engine.labels.as_ref()?.get(labels::ENGINE_OF)?.parse().ok())
+            .collect();
+        for id in runners {
+            if let Err(error) = self.rejoin_restarted_engine(id).await {
+                tracing::warn!(
+                    runner = %id,
+                    "could not restart a runner left behind by its own engine: {error}"
+                );
+            }
+        }
+    }
+
+    /// Restarts the runner `id` if it runs in a network its own engine,
+    /// restarted since the runner was started, no longer has.
+    async fn rejoin_restarted_engine(&self, id: RunnerId) -> Result<(), DockerError> {
+        let (Some(runner), Some(engine)) = (
+            self.running_since(&container_name(id)).await?,
+            self.running_since(&own_engine::container_name(id)).await?,
+        ) else {
+            return Ok(());
+        };
+        if !own_engine::left_behind(&runner, &engine) {
+            return Ok(());
+        }
+        tracing::warn!(
+            runner = %id,
+            "restarting the runner: its own engine was restarted without it, and its network with it"
+        );
+        let options = RestartContainerOptions {
+            t: Some(self.stop_timeout),
+            signal: None,
+        };
+        self.docker
+            .restart_container(&container_name(id), Some(options))
+            .await
+    }
+
+    /// When the container `name` was started, as the engine writes it, if
+    /// there is such a container and it is running.
+    async fn running_since(&self, name: &str) -> Result<Option<String>, DockerError> {
+        match self
+            .docker
+            .inspect_container(name, None::<InspectContainerOptions>)
+            .await
+        {
+            Ok(container) => Ok(container
+                .state
+                .filter(|state| state.status == Some(ContainerStateStatusEnum::RUNNING))
+                .and_then(|state| state.started_at)),
+            Err(error) if status_of(&error) == Some(404) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
 }
 
 #[async_trait]
@@ -560,6 +654,7 @@ impl RunnerRuntime for DockerRuntime {
     }
 
     async fn list(&self) -> Result<Vec<Runner>, RuntimeError> {
+        self.rejoin_restarted_engines().await;
         let options = ListContainersOptions {
             all: true,
             filters: Some(HashMap::from([(

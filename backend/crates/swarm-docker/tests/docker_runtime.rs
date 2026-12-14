@@ -835,6 +835,53 @@ async fn removes_what_a_removal_that_failed_half_way_left_of_an_engine() {
     assert!(!anything_left_of(id), "something of the runner is left");
 }
 
+#[tokio::test]
+#[ignore = "needs a Docker engine; run with --include-ignored"]
+async fn restarts_a_runner_whose_engine_was_restarted_without_it() {
+    let runtime = runtime();
+    let (definition, spec) = with_own_engine("left-behind");
+    let id = definition.id();
+    let _removed = RemovedWithEngine(id);
+    runtime
+        .ensure_image(&ImageReference::new(IMAGE).unwrap())
+        .await
+        .unwrap();
+    runtime.launch(&definition, &spec).await.unwrap();
+    let runner = format!("git-runner-swarm-{id}");
+    // Whether the runner has a way out of its container: asked of the
+    // runner itself, which cannot answer while it is being restarted.
+    let in_a_network = || {
+        Command::new("docker")
+            .args(["exec", &runner, "ls", "/sys/class/net"])
+            .output()
+            .is_ok_and(|listed| String::from_utf8_lossy(&listed.stdout).contains("eth0"))
+    };
+    let started = || docker(&["inspect", "--format", "{{.State.StartedAt}}", &runner]);
+    let first_started = started();
+
+    // A runner in its engine's network is left as it is.
+    runtime.list().await.unwrap();
+    assert!(in_a_network());
+    assert_eq!(started(), first_started);
+
+    // As its restart policy restarts an engine that failed: the runner
+    // runs on, in a network that is no more, until runners are listed.
+    // Any list restarts it, another test's as well as this one's.
+    docker(&["restart", "--time", "1", &engine_of(id)]);
+    runtime.list().await.unwrap();
+
+    let waiting = Instant::now();
+    while !in_a_network() {
+        assert!(
+            waiting.elapsed() < Duration::from_secs(60),
+            "the runner was left in a network that is no more"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_ne!(started(), first_started);
+    assert_eq!(status(&runtime, id).await, RunnerStatus::Running);
+}
+
 /// That giving a runner an engine of its own is what failed.
 fn assert_no_engine_of_its_own(error: RuntimeError) {
     let RuntimeError::Failed(message) = error else {

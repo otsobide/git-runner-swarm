@@ -217,6 +217,30 @@ pub(crate) fn engine_body(
     }
 }
 
+/// When a container was started, as the engine writes it: in UTC, to the
+/// nanosecond, without the zeros a fraction ends with. Read as the second
+/// it names and the nanoseconds past it, which order as time does where
+/// the text itself would not.
+fn instant(written: &str) -> Option<(&str, u32)> {
+    let written = written.strip_suffix('Z')?;
+    let (second, fraction) = written.split_once('.').unwrap_or((written, ""));
+    if fraction.len() > 9 || !fraction.bytes().all(|digit| digit.is_ascii_digit()) {
+        return None;
+    }
+    Some((second, format!("{fraction:0<9}").parse().ok()?))
+}
+
+/// Whether a runner started at `runner_started` was left behind by its
+/// engine, started at `engine_started`: the engine was started after it,
+/// so the network the runner joined is gone. Times the engine did not
+/// write as expected say nothing.
+pub(crate) fn left_behind(runner_started: &str, engine_started: &str) -> bool {
+    match (instant(runner_started), instant(engine_started)) {
+        (Some(runner), Some(engine)) => runner < engine,
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use swarm_domain::{CpuLimit, MemoryLimit};
@@ -448,5 +472,42 @@ mod tests {
         .unwrap();
         assert_eq!(unlimited.nano_cpus, None);
         assert_eq!(unlimited.memory, None);
+    }
+
+    #[test]
+    fn tells_a_runner_started_before_its_engine_was() {
+        let engine = "2026-12-12T13:50:01.230366597Z";
+
+        assert!(left_behind("2026-12-12T13:48:57.668550096Z", engine));
+        assert!(!left_behind("2026-12-12T13:50:02.1Z", engine));
+        assert!(!left_behind(engine, engine));
+    }
+
+    #[test]
+    fn orders_the_times_of_one_second_by_their_fractions_not_their_text() {
+        // The engine drops the zeros a fraction ends with: `.23` is 230
+        // milliseconds, before `.230366597`, though it is written after.
+        assert!(left_behind(
+            "2026-12-12T13:50:01.23Z",
+            "2026-12-12T13:50:01.230366597Z"
+        ));
+        assert!(left_behind(
+            "2026-12-12T13:50:01Z",
+            "2026-12-12T13:50:01.000000001Z"
+        ));
+        assert!(!left_behind(
+            "2026-12-12T13:50:01.5Z",
+            "2026-12-12T13:50:01.25Z"
+        ));
+    }
+
+    #[test]
+    fn takes_times_it_cannot_read_for_nothing_amiss() {
+        assert!(!left_behind("", "2026-12-12T13:50:01Z"));
+        assert!(!left_behind("2026-12-12T13:50:01Z", "soon"));
+        assert!(!left_behind(
+            "0001-01-01T00:00:00Z",
+            "2026-12-12T13:50:01+01:00"
+        ));
     }
 }

@@ -17,7 +17,9 @@ registers. Nothing else in the backend knows anything about images.
    `swarm-domain`. A sketch:
 
    ```rust
-   use swarm_application::ports::{EnvironmentVariable, LaunchSpec, RestartPolicy, RunnerImage};
+   use swarm_application::ports::{
+       EnvironmentVariable, LaunchSpec, OwnEngine, RestartPolicy, RunnerImage,
+   };
    use swarm_domain::{Forge, ImageReference, RegistrationToken, RunnerDefinition, RunnerLifecycle};
 
    /// A runner image of our own, with the tools our jobs need.
@@ -58,6 +60,15 @@ registers. Nothing else in the backend knows anything about images.
                    RunnerLifecycle::Persistent => RestartPolicy::UnlessStopped,
                    RunnerLifecycle::Ephemeral => RestartPolicy::Never,
                },
+               // What a runner of the image shares with a Docker of its
+               // own; `None` if its runners cannot be given one.
+               own_engine: Some(OwnEngine {
+                   shared: vec!["/home/runner/_work".to_owned()],
+                   copied: vec!["/home/runner/externals".to_owned()],
+                   socket: "/var/run/docker.sock".to_owned(),
+                   group: 123,
+                   user: 1001,
+               }),
            }
        }
    }
@@ -72,6 +83,32 @@ registers. Nothing else in the backend knows anything about images.
    The `SCRIPT` in `swarm-github/src/official.rs` does all four for
    GitHub's image; an image laid out like GitHub's is best adapted in
    that crate, where it can reuse the script.
+
+   `own_engine` is what the image's runners share with a Docker of
+   their own, when they are given one: the containers their jobs start
+   are run by an engine beside the runner, which has to find the
+   runner's files at the runner's paths. An image says:
+
+   - `shared`: the directories both hold, the same files at the same
+     path. Everything a job may mount into a container, or that the
+     runner mounts into one, has to be under one of them: the runner's
+     work directory. Each is given to `user`, and may be missing from
+     the image;
+   - `copied`: directories the engine is given a copy of, as the image
+     has them, while the runner keeps its own: what the runner hands
+     its jobs' containers, but must stay free to replace;
+   - `socket`: where the image's Docker CLI looks for an engine. The
+     directory it is in is replaced, in the runner's container, by one
+     the engine writes its socket to: nothing else of the image's
+     should be needed from it;
+   - `group` and `user`: the group the socket is for, which the runner's
+     user is made a member of, and the id of that user.
+
+   The engine starts with the runner and takes a few seconds to listen:
+   an image's command should wait for it, as GitHub's `run.sh` does
+   when `RUNNER_WAIT_FOR_DOCKER_IN_SECONDS` is set. An image whose
+   runners cannot use a Docker of their own says `None`, and creating
+   one of them with one fails, saying so.
 
 2. **The workspace**: the crate is a member already (`crates/*`); add it
    to `[workspace.dependencies]` in `backend/Cargo.toml`, and as a
@@ -94,10 +131,10 @@ registers. Nothing else in the backend knows anything about images.
    `config.rs`, as `GRS_GITHUB_IMAGE` is read.
 
 4. **Tests**: unit tests of `launch_spec` (the command, each variable,
-   the token as a secret, the restart policy per lifecycle), and, if it
-   runs a script, a test running the script with stand-ins for the
-   runner's own programs, as `swarm-github/tests/registration_script.rs`
-   does.
+   the token as a secret, the restart policy per lifecycle, what its
+   runners share with an engine of their own), and, if it runs a
+   script, a test running the script with stand-ins for the runner's
+   own programs, as `swarm-github/tests/registration_script.rs` does.
 
 The web panel needs no change: with more than one image, the form offers
 a choice between them, by their descriptions.
@@ -153,7 +190,12 @@ An engine's adapter must:
   exited**, with that exit code and not to be restarted: it is how a
   runner that could not register is taken out of its restarts;
 - **say whether the engine answers** (`ping`), which is what the
-  panel's health is.
+  panel's health is;
+- **give a runner that asks for it an engine of its own**
+  (`EngineAccess::Own`), holding what the runner's `LaunchSpec` says
+  the two share (`own_engine`) at the same paths, started before the
+  runner, stopped after it and removed with it, and listed as no
+  runner; or refuse to launch such a runner, saying it cannot.
 
 Then add a value of `GRS_RUNTIME` for it in `swarm-server/src/config.rs`,
 and a branch in `runtime()` in `main.rs`. Its tests should mirror

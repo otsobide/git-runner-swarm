@@ -41,7 +41,10 @@ Tests that need a Docker engine are marked `#[ignore]`, so `cargo test`
 passes anywhere; `make test/backend` and CI run them with
 `--include-ignored`. They run `busybox:1.37` containers that sleep,
 which is enough to see a container created, started, stopped, listed and
-removed, and they remove every container they create.
+removed, and they remove every container they create. Those of a
+runner's own Docker run its engine too, a privileged container of
+`docker:29-dind`, and remove it and its volumes: they need an engine
+that runs privileged containers.
 
 Worth knowing about:
 
@@ -53,7 +56,22 @@ Worth knowing about:
   hides the token from the runner, and exits as a runner that could not
   register when it cannot, even stopped while it tries.
 - `swarm-docker/tests/docker_runtime.rs` runs the Docker runtime against
-  the engine.
+  the engine. For a runner given a Docker of its own: its engine's
+  container and what it is never listed as, the volumes the two share,
+  both stopped, started and removed together, nothing left by a launch
+  that fails half-way, and a runner restarted once its engine was
+  restarted without it.
+- `swarm-server/tests/own_docker.rs` puts GitHub's real image and the
+  Docker runtime together, as only the server does: a container of
+  `ghcr.io/actions/actions-runner` is launched with a Docker of its
+  own, without registering (its command sleeps), and what a job does
+  is done by hand with the image's Docker CLI: reach the engine as the
+  `runner` user, mount the work directory into a container and read
+  what each wrote, reach a published port on `localhost`, find the
+  image's Node in the engine. It pulls GitHub's image if Docker lacks
+  it (over 2 GB), and a small image inside the runner's Docker, so it
+  needs the network. No real job is run: that takes a runner
+  registered with GitHub.
 - `swarm-http/tests/` drives the router with requests, against the
   in-memory runtime; `hosts.rs` there, with requests sent to names the
   panel is not served as, and from pages of other sites.
@@ -116,6 +134,7 @@ panel.
 | `statuses.spec.ts`    | A runner that cannot register, shown as one and stopped rather than restarted, and a runner finishing its one job. |
 | `persistence.spec.ts` | Runners outliving the panel: restarted, it finds them again.                                                      |
 | `logs.spec.ts`        | A runner's logs from its row: what its container wrote, kept current while open, and why a runner failed.         |
+| `own-docker.spec.ts`  | A runner given a Docker of its own from the form: its engine beside it and listed as no runner, what the two share, and stopping, starting and deleting acting on both, volumes included. |
 
 **The stand-in runner image** is laid out like GitHub's (a `runner`
 user, `/home/runner`, `config.sh` and `run.sh`), so the panel's own
@@ -130,7 +149,9 @@ network:
   seconds and exits.
 
 The tests read those files inside the runners' containers, to check
-what each runner was really started with.
+what each runner was really started with. The image has no Docker CLI:
+what jobs do with a Docker is not tested here, but with GitHub's image
+(`swarm-server/tests/own_docker.rs`, above).
 
 **Real runners are safe**: the tests only create, and only delete,
 runners of owners starting `e2e-` (and `contract-`), so they can run on

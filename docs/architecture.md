@@ -89,7 +89,7 @@ panel, which uses it to mark the input at fault.
 | `CpuLimit`          | the most CPUs a runner may use                  | 0.01 to 1024 CPUs, to a thousandth; kept exactly, in thousandths                          |
 | `MemoryLimit`       | the most memory a runner may use                | a size as Docker writes one (`512m`, `4g`); at least 6 MiB                                |
 | `RunnerLimits`      | a runner's limits                               | a CPU limit and a memory limit, each optional                                             |
-| `EngineAccess`      | whether jobs may use the runner's engine        | `isolated` (the default) or `host`                                                        |
+| `EngineAccess`      | which engine jobs may use, if any               | `none` (the default), `host` for the host's, or `own` for one of the runner's own         |
 | `GpuAccess`         | whether jobs may use the host's GPUs            | `none` (the default) or `host`                                                            |
 | `LogTail`           | how many of a runner's latest log lines to read | 1 to 5000 lines, 200 unless asked                                                         |
 | `LogLine`           | one line a runner logged                        | its text, and the output it went to: `stdout` or `stderr`                                 |
@@ -147,6 +147,15 @@ the image, the command, the environment (each variable plain or
 a restart policy. The runtime knows nothing of any image, and the
 images know nothing of Docker.
 
+It also says what a runner of the image and an engine of its own have
+to share, as an `OwnEngine`, for the runners given one: the directories
+both hold, the same files at the same path (`shared`); those the engine
+is given a copy of (`copied`); where the runner's Docker CLI looks for
+the engine's socket, and the group it is for; and the user the runner
+runs as. Where a runner works and as whom is its image's to know, and
+how to share a directory is the runtime's: neither knows the other's
+half. An image whose runners cannot be given an engine says `None`.
+
 `RunnerImages` holds the images runners can be created from, by key,
 and picks a forge's default when a request names none.
 
@@ -189,13 +198,17 @@ The `RunnerRuntime` adapter for a Docker engine, through `bollard`.
   the runner's definition in its labels (below). A container that fails
   to start is removed, so a failed create leaves nothing behind.
 - **Lists**: every container labelled `git-runner-swarm.managed=true`;
-  one whose labels cannot be read back is skipped, with a warning.
+  one whose labels cannot be read back is skipped, with a warning. The
+  engine of a runner's own is not labelled so, and is never listed.
 - **State**: Docker's container state, as a `RunnerStatus`; the exit code
   is kept for `exited`, `restarting` and `dead` containers, so a runner
   that keeps failing shows why.
 - **Stop**: `docker stop` with the configured timeout (`GRS_STOP_TIMEOUT`).
   Starting a running runner or stopping a stopped one is not an error.
-- **Remove**: forced, with the container's anonymous volumes.
+  The engine of a runner's own is started before it and stopped after
+  it.
+- **Remove**: forced, with the container's anonymous volumes, then the
+  engine of the runner's own and the volumes the two shared.
 - **Errors**: a 404 from the engine is a runner that does not exist;
   failing to connect is `Unreachable`; anything else is `Failed`.
 
@@ -212,7 +225,7 @@ The `RunnerRuntime` adapter for a Docker engine, through `bollard`.
 | `git-runner-swarm.lifecycle` | `persistent` or `ephemeral`                                     |
 | `git-runner-swarm.cpus`      | its CPU limit, `1.5`; missing for none (since 0.2)              |
 | `git-runner-swarm.memory`    | its memory limit, `4g`; missing for none (since 0.2)            |
-| `git-runner-swarm.engine`    | `host` when its jobs are given Docker; missing if not (since 0.2) |
+| `git-runner-swarm.engine`    | `host` when its jobs are given the host's Docker, `own` for one of its own; missing for none (since 0.2) |
 | `git-runner-swarm.gpu`       | `host` when its jobs are given the GPUs; missing if not (since 0.3) |
 
 Labels are fixed when a container is created, so a runner's definition
@@ -223,7 +236,7 @@ a container an earlier panel made is still read, as the runner it was.
 A runner's limits are applied as Docker's own: the CPU limit as the
 container's `NanoCpus`, the memory limit as its `Memory`.
 
-A runner given the engine has the engine's socket bound into its
+A runner given the host's engine has the engine's socket bound into its
 container at `/var/run/docker.sock` (`Binds`), and joins the group
 owning it (`GroupAdd`). The runtime is told both as an `EngineSocket`:
 the socket's path on the host (`GRS_RUNNER_DOCKER_SOCKET`), which the
@@ -242,6 +255,91 @@ runner's own image, given the same devices, offline, whose `find … -exec
 stat -c %g` lists the devices' groups. It is removed whatever it found;
 its failing (a device the host lacks) fails the launch, before the
 runner's container is made.
+
+#### The Docker of a runner's own
+
+A runner given an engine of its own (`git-runner-swarm.engine=own`) is
+more in Docker than its container: a second container beside it, where
+the engine runs, and the volumes the two share.
+
+```
+ ┌─ git-runner-swarm-<id> ─────────┐      ┌─ git-runner-swarm-<id>-docker ───┐
+ │ the runner, as its image's user │      │ dockerd, privileged              │
+ │                                 │      │  └ the containers of the jobs    │
+ │ /var/run/docker.sock ───────────┼──────┼─ /var/run          (volume)      │
+ │ /home/runner/_work ─────────────┼──────┼─ /home/runner/_work (volume)     │
+ │                                 │      │  /home/runner/externals (volume, │
+ │ network: its engine's ──────────┼─────▶│   a copy of the image's)         │
+ └─────────────────────────────────┘      └──────────────────────────────────┘
+```
+
+- **The engine's container**, `git-runner-swarm-<id>-docker`: a
+  privileged container of Docker's image of its engine
+  (`GRS_DIND_IMAGE`, `docker:29-dind` unless set), run as `dockerd
+  --host=unix://<socket> --group=<group>`, with the restart policy and
+  the limits of its runner. The containers the runner's jobs start are
+  this engine's, so the limits hold them, taken together, as they hold
+  the runner's own container: the pair may use twice what the runner is
+  limited to.
+- **Volumes**, named `git-runner-swarm-<id>-<path>`, each mounted at the
+  same path wherever it is: the directory of the engine's socket and
+  the `shared` directories, in both containers; the `copied`
+  directories, in the engine's alone. The engine's own store
+  (`/var/lib/docker`) is an anonymous volume of its container.
+- **The runner's container**, as any runner's, but in its engine's
+  network (`NetworkMode: container:<engine>`), so that a port a job's
+  container publishes is on the runner's `localhost`; with the volumes
+  above; and with the socket's group among its user's (`GroupAdd`). It
+  has no privilege of its own.
+
+What the two share, and where, is the runner image's to say (the
+`OwnEngine` of its `LaunchSpec`); for GitHub's image it is in
+[its adapter](#swarm-github-githubs-official-runner-image).
+
+Before either container, a third prepares the volumes:
+`git-runner-swarm-<id>-docker-setup`, of the runner's own image, as
+root, offline. Creating it has Docker fill each empty volume with what
+that image has at its path, which is how the engine gets its copies,
+owners and all; running it gives the shared directories to the
+runner's user (`chown`), whom a new volume does not belong to. It is
+removed at once.
+
+The engine's container, the one that prepares its volumes, and the
+volumes carry one label, `git-runner-swarm.engine-of=<id>`, and not
+`git-runner-swarm.managed`: they are found again by it when the runner
+is removed, and are no runners.
+
+The pair lives and dies together:
+
+- **launching** creates the volumes, prepares them, creates both
+  containers, then starts the engine and, after it, the runner. A
+  failure at any step removes whatever the steps before it made;
+- **starting** starts the engine, then the runner; **stopping** stops
+  the runner, then the engine, each given `GRS_STOP_TIMEOUT`. That is
+  also what stops a runner that could not register;
+- **removing** removes the runner's container, the engine's, and the
+  volumes. Asked again after it failed half-way, it removes what is
+  left;
+- **when Docker restarts**, with the host or alone, it starts the
+  engine before its runner, which joins the engine's new network.
+  Docker 29 was seen to, every time it was tried; it is not something
+  Docker promises;
+- **when the engine's container restarts alone**, by its restart policy
+  once the engine failed or by hand, the network its runner joined is
+  gone, and the runner runs on in what is left of it, cut off. Docker
+  restarts nothing for that. So every list of runners looks for one
+  started before the engine it is in the network of, and restarts it;
+  as with a runner that could not register, a runner is mended when
+  something lists the runners, and no sooner;
+- **when the runner exits** while its engine is down, Docker does not
+  start it again, restart policy or not: it stays as it exited, until
+  it is started from the panel, engine first;
+- **when the runner exits for good**, as a One job runner does, its
+  engine runs on until the runner is deleted.
+
+A privileged container is no boundary: see
+[security.md](security.md#what-runners-can-do) for what a Docker of its
+own keeps a job from, and what it does not.
 
 ### `swarm-github`: GitHub's official runner image
 
@@ -275,10 +373,25 @@ that name over.
 | `RUNNER_LABELS`    | its extra labels, comma-separated                        |
 | `RUNNER_EPHEMERAL` | `true` or `false`                                        |
 | `RUNNER_TOKEN`     | the registration token (a secret variable)               |
+| `RUNNER_WAIT_FOR_DOCKER_IN_SECONDS` | `120`, for a runner given an engine of its own only: the image's `run.sh` then waits for `docker ps` to answer before it starts the runner |
 
 Restart policy: `unless-stopped` for a persistent runner, so it comes
 back after a crash or a reboot; none for an ephemeral one, which is done
 once it exits.
+
+What a runner of the image and an engine of its own share
+(`OwnEngine`):
+
+| What                 | Value                    | Why                                                                                           |
+| -------------------- | ------------------------ | --------------------------------------------------------------------------------------------- |
+| shared directory     | `/home/runner/_work`     | Where `--work _work` puts everything a job works on. Jobs mount it into the containers they start, and the runner mounts it into a `container:` job, by its path. |
+| copied directory     | `/home/runner/externals` | The Node the runner mounts into a job's containers to run JavaScript actions. A copy, and not the runner's own: a runner that updates itself moves its `externals` aside for the new ones, which it cannot do to a directory it shares. |
+| socket               | `/var/run/docker.sock`   | Where the image's Docker CLI looks, and what the runner mounts into a job's containers.        |
+| group                | `123`                    | The image's `docker` group, which its user is in.                                             |
+| user                 | `1001`                   | The image's `runner` user, who has to own the work directory.                                 |
+
+That is how Actions Runner Controller lays out a runner and its
+Docker-in-Docker container, which the image is built for.
 
 ### `swarm-memory`: runners kept in memory
 
@@ -331,8 +444,11 @@ exits 0 if that answers `200`, 1 with the reason if not.
 5. The image adapter turns the definition and the token into a
    `LaunchSpec`.
 6. The runtime pulls the image if Docker lacks it, finds the groups of
-   the GPUs' devices if the runner is given them, creates the container
-   with the spec and the definition's labels, and starts it.
+   the GPUs' devices if the runner is given them, makes the engine of
+   the runner's own if it is given one (its image pulled if missing,
+   the volumes the two share, its container), creates the container
+   with the spec and the definition's labels, and starts it, its engine
+   first.
 7. The container's script registers the runner with GitHub and runs it.
    The API answers `201` with the runner as Docker now reports it.
 
@@ -414,5 +530,12 @@ way (see [security.md](security.md)).
 - **A script for the official image.** GitHub's image is the one GitHub
   maintains and updates; giving it a command keeps it unmodified, rather
   than shipping and maintaining an image of the panel's own.
+- **A whole engine for a runner's Docker.** A container beside the
+  runner, running Docker in Docker, is what gives jobs an engine that
+  holds their files at their paths, and nothing of the host's. It costs
+  a privileged container and an image store for each such runner, and
+  it is no sandbox: an engine cannot run without the host's privileges.
+  Sharing the host's engine costs none of that, and gives jobs the
+  host; the choice is left to whoever creates the runner.
 - **No login.** The panel is meant for localhost, or behind a proxy that
   authenticates; see [security.md](security.md).

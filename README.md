@@ -16,8 +16,8 @@ and which are failing, and start, stop or delete them.
   status lamp: running, restarting, failed, stopped.
 - **Starts, stops and deletes** runners, and finds them by name, URL,
   owner, repository, status or label.
-- **Shows each runner's logs**, kept current, so a runner that fails
-  says why.
+- **Shows each runner's logs** as they are written, each line with
+  its time, and downloads them whole, so a runner that fails says why.
 - **Limits** the CPU and memory each runner may use, and, only when
   asked, gives a runner's jobs the host's Docker to build images and run
   containers with, or the host's GPUs (AMD, Intel or NVIDIA) to render,

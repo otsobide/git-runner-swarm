@@ -50,8 +50,8 @@ the runner registers with GitHub as its container starts.
   organization, with labels, taking job after job or a single job each.
 - **Shows every runner**, grouped by organization or user, each with a
   status lamp: running, restarting, failed, stopped.
-- **Shows each runner's logs**, kept current, so a runner that fails
-  says why.
+- **Shows each runner's logs** as they are written, each line with
+  its time, and downloads them whole, so a runner that fails says why.
 - **Limits** the CPU and memory each runner may use, and, only when
   asked, gives a runner's jobs the host's Docker to build images with,
   or the host's GPUs (AMD, Intel or NVIDIA) to render and compute on.

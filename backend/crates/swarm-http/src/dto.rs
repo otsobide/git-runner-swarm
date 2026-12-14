@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use swarm_application::CreateRunner;
 use swarm_application::ports::RunnerImage;
 use swarm_domain::{
-    CpuLimit, EngineAccess, GpuAccess, InvalidValue, LogLine, LogTail, MemoryLimit, OwnerName,
-    RegistrationToken, RepositoryName, Runner, RunnerFilter, RunnerLabel, RunnerLabels,
+    CpuLimit, EngineAccess, GpuAccess, InvalidValue, LogCursor, LogLine, LogTail, MemoryLimit,
+    OwnerName, RegistrationToken, RepositoryName, Runner, RunnerFilter, RunnerLabel, RunnerLabels,
     RunnerLifecycle, RunnerLimits, RunnerName, RunnerScope,
 };
 
@@ -294,6 +294,28 @@ impl From<&[LogLine]> for LogsResponse {
         Self {
             lines: lines.iter().map(LogLineResponse::from).collect(),
         }
+    }
+}
+
+/// Where to begin following a runner's log, as query parameters.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FollowQuery {
+    /// How many of the latest lines to begin with; 200 unless given.
+    lines: Option<String>,
+    /// Where the client got to, as the id of the last line it has: the
+    /// lines after it are what it is given.
+    after: Option<String>,
+}
+
+impl FollowQuery {
+    pub(crate) fn into_parts(self) -> Result<(LogTail, Option<LogCursor>), InvalidValue> {
+        let tail =
+            present(self.lines).map_or(Ok(LogTail::default()), |lines| LogTail::parse(&lines))?;
+        let after = present(self.after)
+            .map(|after| LogCursor::parse(&after))
+            .transpose()?;
+        Ok((tail, after))
     }
 }
 
@@ -597,6 +619,33 @@ mod tests {
                 { "stream": "stderr", "text": "Http response code: NotFound", "time": null },
             ] })
         );
+    }
+
+    #[test]
+    fn reads_where_to_begin_following_a_log() {
+        let query = |body: Value| serde_json::from_value::<FollowQuery>(body).unwrap();
+
+        let (tail, after) = query(json!({})).into_parts().unwrap();
+        assert_eq!((tail, after), (LogTail::default(), None));
+        let (tail, after) = query(json!({
+            "lines": "1000",
+            "after": "2026-11-10T07:07:20.123456789Z/2",
+        }))
+        .into_parts()
+        .unwrap();
+        assert_eq!(tail.lines(), 1000);
+        assert_eq!(
+            after.unwrap().to_string(),
+            "2026-11-10T07:07:20.123456789Z/2"
+        );
+        assert_eq!(
+            query(json!({ "after": "yesterday" }))
+                .into_parts()
+                .unwrap_err()
+                .field(),
+            "after"
+        );
+        assert!(serde_json::from_value::<FollowQuery>(json!({ "follow": "yes" })).is_err());
     }
 
     #[test]

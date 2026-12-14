@@ -14,6 +14,7 @@ use crate::dto::{
     CreateRunnerRequest, ImageResponse, ListQuery, LogsQuery, LogsResponse, RunnerResponse,
 };
 use crate::error::ApiError;
+use crate::log_streams;
 
 type Service = State<Arc<RunnerService>>;
 
@@ -29,6 +30,10 @@ type Service = State<Arc<RunnerService>>;
 /// - `POST /runners/{id}/start`, `POST /runners/{id}/stop`.
 /// - `GET /runners/{id}/logs`: the latest lines it logged, as many as the
 ///   query parameter `lines` says, 200 unless it is given.
+/// - `GET /runners/{id}/logs/stream`: its log followed, as server-sent
+///   events: the latest lines, as `lines` says, or those after where the
+///   client got to (`after`, or the header `Last-Event-ID`), then each
+///   line as it is logged.
 pub fn api(service: Arc<RunnerService>) -> Router {
     Router::new()
         .route("/health", get(health))
@@ -38,6 +43,7 @@ pub fn api(service: Arc<RunnerService>) -> Router {
         .route("/runners/{id}/start", post(start))
         .route("/runners/{id}/stop", post(stop))
         .route("/runners/{id}/logs", get(logs))
+        .route("/runners/{id}/logs/stream", get(log_streams::follow))
         .fallback(no_such_endpoint)
         .with_state(service)
 }
@@ -121,7 +127,7 @@ async fn no_such_endpoint() -> ApiError {
 
 /// The id a path names. One that is not even shaped like an id names no
 /// runner, which is what is answered.
-fn runner_id(id: &str) -> Result<RunnerId, ApiError> {
+pub(crate) fn runner_id(id: &str) -> Result<RunnerId, ApiError> {
     id.parse()
         .map_err(|_| ApiError::NoSuchRunner(id.to_owned()))
 }

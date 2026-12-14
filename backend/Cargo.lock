@@ -876,6 +876,7 @@ version = "0.3.0"
 dependencies = [
  "async-trait",
  "axum",
+ "futures-util",
  "serde",
  "serde_json",
  "swarm-application",

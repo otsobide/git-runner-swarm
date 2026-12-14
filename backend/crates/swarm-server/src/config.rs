@@ -4,7 +4,7 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use swarm_docker::GpuDevices;
+use swarm_docker::{DockerRuntime, GpuDevices};
 use swarm_domain::{ImageReference, InvalidValue};
 use swarm_http::AllowedHosts;
 use thiserror::Error;
@@ -26,6 +26,10 @@ pub const DEFAULT_RUNNER_DOCKER_SOCKET: &str = "/var/run/docker.sock";
 /// The GPUs runners given the host's are given, unless `GRS_RUNNER_GPUS`
 /// says otherwise.
 pub const DEFAULT_RUNNER_GPUS: &str = GpuDevices::DEFAULT;
+
+/// The image runners given a Docker of their own run it from, unless
+/// `GRS_DIND_IMAGE` says otherwise.
+pub const DEFAULT_DIND_IMAGE: &str = DockerRuntime::DEFAULT_ENGINE_IMAGE;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -53,6 +57,10 @@ pub struct Config {
     /// `GRS_RUNNER_GPUS`: the GPUs runners given the host's are given,
     /// device files of the host and `nvidia`, comma-separated.
     pub runner_gpus: GpuDevices,
+    /// `GRS_DIND_IMAGE`: the tag (or mirror) of Docker's image of its
+    /// engine in a container that runners given a Docker of their own run
+    /// it from.
+    pub dind_image: ImageReference,
 }
 
 /// Where runners run.
@@ -157,6 +165,14 @@ impl Config {
             expected: "device paths on the host or nvidia, comma-separated, such as /dev/dri",
         })?;
 
+        let dind_image = ImageReference::new(
+            variable("GRS_DIND_IMAGE").unwrap_or_else(|| DEFAULT_DIND_IMAGE.to_owned()),
+        )
+        .map_err(|error| ConfigError::InvalidImage {
+            variable: "GRS_DIND_IMAGE",
+            error,
+        })?;
+
         Ok(Self {
             listen,
             allowed_hosts,
@@ -166,6 +182,7 @@ impl Config {
             stop_timeout,
             runner_docker_socket,
             runner_gpus,
+            dind_image,
         })
     }
 }
@@ -199,6 +216,7 @@ mod tests {
         assert_eq!(config.stop_timeout, 30);
         assert_eq!(config.runner_docker_socket, "/var/run/docker.sock");
         assert_eq!(config.runner_gpus.to_string(), "/dev/dri");
+        assert_eq!(config.dind_image.as_str(), "docker:29-dind");
     }
 
     #[test]
@@ -212,6 +230,7 @@ mod tests {
             ("GRS_STOP_TIMEOUT", "60"),
             ("GRS_RUNNER_DOCKER_SOCKET", "/run/user/1000/docker.sock"),
             ("GRS_RUNNER_GPUS", "/dev/dri, /dev/kfd"),
+            ("GRS_DIND_IMAGE", "mirror.lan/docker:29.10-dind"),
         ])
         .unwrap();
 
@@ -229,6 +248,7 @@ mod tests {
         assert_eq!(config.stop_timeout, 60);
         assert_eq!(config.runner_docker_socket, "/run/user/1000/docker.sock");
         assert_eq!(config.runner_gpus.to_string(), "/dev/dri,/dev/kfd");
+        assert_eq!(config.dind_image.as_str(), "mirror.lan/docker:29.10-dind");
     }
 
     #[test]
@@ -252,6 +272,7 @@ mod tests {
             ("GRS_RUNNER_DOCKER_SOCKET", "docker.sock"),
             ("GRS_RUNNER_GPUS", "amd"),
             ("GRS_RUNNER_GPUS", ","),
+            ("GRS_DIND_IMAGE", "docker dind"),
         ] {
             let error = config(&[(variable, value)]).unwrap_err();
             assert!(error.to_string().starts_with(variable), "{error}");

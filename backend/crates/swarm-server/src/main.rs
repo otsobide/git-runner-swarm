@@ -141,13 +141,18 @@ async fn runtime(config: &Config) -> Result<Arc<dyn RunnerRuntime>, Box<dyn Erro
             let docker = DockerRuntime::connect()?
                 .with_stop_timeout(config.stop_timeout)
                 .with_engine_socket(engine_socket(config))
-                .with_gpus(config.runner_gpus.clone());
+                .with_gpus(config.runner_gpus.clone())
+                .with_engine_image(config.dind_image.clone());
             docker.ping().await.map_err(|error| {
                 format!("{error}; is the Docker socket mounted into the panel's container?")
             })?;
             tracing::info!(
                 gpus = %config.runner_gpus,
                 "runners run on Docker; those given the host's GPUs are given these"
+            );
+            tracing::info!(
+                image = %config.dind_image,
+                "runners given a Docker of their own run it from this image"
             );
             Ok(Arc::new(docker))
         }

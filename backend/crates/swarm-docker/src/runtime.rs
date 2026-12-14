@@ -3,7 +3,6 @@ use std::time::SystemTime;
 
 use async_trait::async_trait;
 use bollard::Docker;
-use bollard::container::LogOutput;
 use bollard::errors::Error as DockerError;
 use bollard::models::{
     ContainerCreateBody, ContainerInspectResponse, ContainerStateStatusEnum, HostConfig,
@@ -14,8 +13,8 @@ use bollard::query_parameters::{
     LogsOptionsBuilder, RemoveContainerOptions, StartContainerOptions, StopContainerOptions,
     WaitContainerOptions,
 };
-use futures_util::StreamExt;
 use futures_util::future::join_all;
+use futures_util::{StreamExt, TryStreamExt};
 use swarm_application::ports::{LaunchSpec, RestartPolicy, RunnerRuntime, RuntimeError};
 use swarm_domain::{
     ImageReference, LogLine, LogStream, LogTail, Runner, RunnerDefinition, RunnerId, RunnerStatus,
@@ -24,6 +23,7 @@ use swarm_domain::{
 use crate::engine_socket::EngineSocket;
 use crate::gpu_devices::GpuDevices;
 use crate::labels;
+use crate::log_lines::lines_of;
 
 /// What every runner's container is named, before its runner's id.
 const CONTAINER_PREFIX: &str = "git-runner-swarm-";
@@ -206,26 +206,18 @@ impl DockerRuntime {
     }
 
     /// The latest lines a container logged, `tail` of them or `all`, from
-    /// both its outputs, in the order they were written.
+    /// both its outputs, in the order they were written, each with the
+    /// time Docker logged it at.
     async fn logged(&self, container: &str, tail: &str) -> Result<Vec<LogLine>, DockerError> {
         let options = LogsOptionsBuilder::new()
             .stdout(true)
             .stderr(true)
+            .timestamps(true)
             .tail(tail)
             .build();
-        let mut frames = self.docker.logs(container, Some(options));
-        let mut lines = Vec::new();
-        while let Some(frame) = frames.next().await {
-            let (stream, message) = match frame? {
-                LogOutput::StdOut { message } | LogOutput::Console { message } => {
-                    (LogStream::Out, message)
-                }
-                LogOutput::StdErr { message } => (LogStream::Err, message),
-                LogOutput::StdIn { .. } => continue,
-            };
-            lines.extend(lines_of(stream, &message));
-        }
-        Ok(lines)
+        lines_of(self.docker.logs(container, Some(options)))
+            .try_collect()
+            .await
     }
 }
 
@@ -380,20 +372,6 @@ impl RunnerRuntime for DockerRuntime {
         lines.drain(..beyond);
         Ok(lines)
     }
-}
-
-/// The lines in what a container wrote at once, without their breaks: as
-/// text, any byte that is not UTF-8 replaced, and a trailing break ending
-/// the last line rather than starting an empty one.
-fn lines_of(stream: LogStream, written: &[u8]) -> Vec<LogLine> {
-    let text = String::from_utf8_lossy(written);
-    let text = text.strip_suffix('\n').unwrap_or(&text);
-    if text.is_empty() {
-        return Vec::new();
-    }
-    text.split('\n')
-        .map(|line| LogLine::new(stream, line.strip_suffix('\r').unwrap_or(line)))
-        .collect()
 }
 
 /// The name of the container a runner runs in.
@@ -891,31 +869,6 @@ mod tests {
         assert_eq!(body.network_disabled, Some(true));
         assert_eq!(host.devices, Some(gpus.mappings()));
         assert_eq!(host.device_requests, None);
-    }
-
-    #[test]
-    fn splits_what_a_container_wrote_into_lines() {
-        let lines = lines_of(LogStream::Err, b"first\r\nsecond\n\nfourth\n");
-
-        let texts: Vec<&str> = lines.iter().map(LogLine::text).collect();
-        assert_eq!(texts, ["first", "second", "", "fourth"]);
-        assert!(lines.iter().all(|line| line.stream() == LogStream::Err));
-    }
-
-    #[test]
-    fn keeps_a_line_written_without_a_break_and_nothing_of_nothing() {
-        let lines = lines_of(LogStream::Out, b"Listening for Jobs");
-
-        assert_eq!(lines, [LogLine::new(LogStream::Out, "Listening for Jobs")]);
-        assert_eq!(lines_of(LogStream::Out, b""), []);
-        assert_eq!(lines_of(LogStream::Out, b"\n"), []);
-    }
-
-    #[test]
-    fn reads_what_is_not_utf8_without_failing() {
-        let lines = lines_of(LogStream::Out, b"caf\xe9\n");
-
-        assert_eq!(lines[0].text(), "caf\u{fffd}");
     }
 
     #[test]

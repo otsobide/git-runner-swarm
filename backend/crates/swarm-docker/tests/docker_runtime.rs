@@ -18,7 +18,7 @@ use swarm_application::ports::{
 };
 use swarm_docker::{DockerRuntime, EngineSocket, GpuDevices};
 use swarm_domain::{
-    CpuLimit, EngineAccess, Forge, GpuAccess, ImageReference, LogLine, LogStream, LogTail,
+    CpuLimit, EngineAccess, Forge, GpuAccess, ImageReference, LogLine, LogStream, LogTail, LogTime,
     MemoryLimit, Runner, RunnerDefinition, RunnerId, RunnerLabels, RunnerLifecycle, RunnerLimits,
     RunnerName, RunnerScope, RunnerStatus,
 };
@@ -335,7 +335,7 @@ async fn reads_the_latest_lines_a_runner_logged() {
         .unwrap();
 
     assert_eq!(
-        written,
+        untimed(&written),
         [
             LogLine::new(LogStream::Err, "oops"),
             LogLine::new(LogStream::Out, "one"),
@@ -343,16 +343,65 @@ async fn reads_the_latest_lines_a_runner_logged() {
         ]
     );
     assert_eq!(
-        latest,
+        untimed(&latest),
         [
             LogLine::new(LogStream::Out, "one"),
             LogLine::new(LogStream::Out, "two"),
         ]
     );
+    let times: Vec<LogTime> = written.iter().filter_map(LogLine::time).collect();
+    assert_eq!(times.len(), 3, "a line has no time: {written:?}");
+    assert!(times.is_sorted(), "{times:?}");
     assert!(matches!(
         runtime.logs(RunnerId::generate(), LogTail::default()).await,
         Err(RuntimeError::NotFound(_))
     ));
+}
+
+/// The lines, without their times, which no test can know beforehand.
+fn untimed(lines: &[LogLine]) -> Vec<LogLine> {
+    lines
+        .iter()
+        .map(|line| LogLine::new(line.stream(), line.text()))
+        .collect()
+}
+
+#[tokio::test]
+#[ignore = "needs a Docker engine; run with --include-ignored"]
+async fn reads_a_line_docker_logged_in_parts_as_the_one_line_it_is() {
+    let runtime = runtime();
+    let definition = definition("long-lines");
+    let _removed = Removed(definition.id());
+    let mut spec = sleeping();
+    // Docker logs a line longer than 16 KiB in parts.
+    spec.command = [
+        "sh",
+        "-c",
+        "head -c 40000 /dev/zero | tr '\\000' a; echo; echo after; exec sleep 300",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    runtime
+        .ensure_image(&ImageReference::new(IMAGE).unwrap())
+        .await
+        .unwrap();
+    runtime.launch(&definition, &spec).await.unwrap();
+
+    let mut written = Vec::new();
+    for _ in 0..50 {
+        written = runtime
+            .logs(definition.id(), LogTail::new(10).unwrap())
+            .await
+            .unwrap();
+        if written.last().map(LogLine::text) == Some("after") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    let texts: Vec<&str> = written.iter().map(LogLine::text).collect();
+    assert_eq!(texts, ["a".repeat(40_000).as_str(), "after"]);
+    assert!(written[0].time().is_some());
 }
 
 #[tokio::test]

@@ -30,3 +30,6 @@ services:
       # GRS_GITHUB_IMAGE: ghcr.io/actions/actions-runner:2.338.2
       # Seconds a runner is given to stop cleanly before it is killed:
       # GRS_STOP_TIMEOUT: "30"
+      # A pinned tag, or a mirror, of Docker's image of its engine, which
+      # the Docker of a runner's own runs from:
+      # GRS_DIND_IMAGE: docker:29.10.2-dind

@@ -572,12 +572,12 @@ means the NVIDIA Container Toolkit is not installed, or not set up for
 Docker.
 
 **Creating a runner fails with *could not give the runner a Docker of
-its own*.** The rest of the message is Docker's own. Most often the
-host's Docker does not run privileged containers (rootless Docker, or
-a host that forbids them): such a host cannot give runners a Docker of
-their own. *Could not be pulled*, naming `docker:29-dind`, is the
-engine's image: check the host reaches Docker Hub, and the image's name
-if [`GRS_DIND_IMAGE`](configuration.md#grs_dind_image) is set.
+its own*.** The rest of the message is Docker's own. An engine needs a
+privileged container: a host whose Docker will not run one cannot give
+runners a Docker of their own. *Could not be pulled*, naming
+`docker:29-dind`, is the engine's image: check the host reaches Docker
+Hub, and the image's name if
+[`GRS_DIND_IMAGE`](configuration.md#grs_dind_image) is set.
 
 **Jobs fail with *Cannot connect to the Docker daemon* on a runner
 given a Docker of its own.** Its engine is not running, or not yet:

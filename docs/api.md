@@ -46,7 +46,8 @@ using the panel's address, as the examples here do, needs nothing more.
   "status": "running",
   "exit_code": null,
   "registration_failed": false,
-  "created_at": 1794219413
+  "created_at": 1794219413,
+  "docker": "none"
 }
 ```
 
@@ -63,13 +64,14 @@ using the panel's address, as the examples here do, needs nothing more.
 | `lifecycle`  | string          | `persistent` (job after job) or `ephemeral` (one job).                                              |
 | `cpus`       | string or null  | The most CPUs it may use, `1.5`; `null` for no limit.                                               |
 | `memory`     | string or null  | The most memory it may use, in the largest whole unit, `4g` or `1536m`; `null` for no limit.        |
-| `host_docker`| boolean         | Whether its jobs are given the host's Docker.                                                       |
+| `host_docker`| boolean         | Whether its jobs are given the host's Docker: `true` exactly when `docker` is `host`. Kept for what read it before `docker` was answered. |
 | `host_gpu`   | boolean         | Whether its jobs are given the host's GPUs.                                                         |
 | `image`      | string          | The image its container runs.                                                                       |
 | `status`     | string          | Its container's state: `created`, `running`, `restarting`, `paused`, `exited` or `dead`.            |
 | `exit_code`  | number or null  | What its container last exited with, while `exited`, `restarting` or `dead`; `null` otherwise.      |
 | `registration_failed` | boolean | Whether it last exited because it could not register (an `exit_code` of `78`).                      |
 | `created_at` | number          | When it was created, in seconds since the Unix epoch.                                               |
+| `docker`     | string          | Which Docker its jobs are given: `none`, `host` for the host's, or `own` for one of the runner's own, in a container beside it (`git-runner-swarm-<id>-docker`). |
 
 The status is Docker's, not GitHub's: `running` means the container
 runs, not that GitHub sees the runner online. An `exited` runner with
@@ -160,7 +162,8 @@ curl 'http://localhost:8080/api/runners?owner=lumen-labs&label=gpu'
     "status": "running",
     "exit_code": null,
     "registration_failed": false,
-    "created_at": 1794219413
+    "created_at": 1794219413,
+    "docker": "none"
   }
 ]
 ```
@@ -170,7 +173,9 @@ curl 'http://localhost:8080/api/runners?owner=lumen-labs&label=gpu'
 Creates a runner and starts it, pulling its image first if Docker does
 not have it (the first pull of GitHub's image takes a while: it is over
 2 GB unpacked). The answer comes once the container has started; registering
-with GitHub happens in the container, after that.
+with GitHub happens in the container, after that. For a runner given a
+Docker of its own, that Docker's container is created and started
+first, its image pulled if it is missing too.
 
 | Field       | Required | What it is                                                                                     |
 | ----------- | -------- | ---------------------------------------------------------------------------------------------- |
@@ -181,10 +186,11 @@ with GitHub happens in the container, after that.
 | `lifecycle` | no       | `persistent` (the default) or `ephemeral`.                                                     |
 | `cpus`      | no       | The most CPUs it may use: a number or a string, from `0.01` to `1024`, to a thousandth.        |
 | `memory`    | no       | The most memory it may use: `512m`, `4g`, `1.5g` (`k`, `m`, `g`, `t`, or bytes); at least 6 MiB. |
-| `host_docker` | no     | `true` to give its jobs the host's Docker (see [security.md](security.md)); `false` by default. |
+| `host_docker` | no     | `true` for `docker: "host"`, as it was asked before there was a choice; still taken. Given with `docker`, the two must agree. |
 | `host_gpu`  | no       | `true` to give its jobs the host's GPUs (see [`GRS_RUNNER_GPUS`](configuration.md#grs_runner_gpus)); `false` by default. |
 | `image`     | no       | The `key` of an image from `GET /api/images`; the forge's default if left out or empty.        |
 | `forge`     | no       | `github` (the default).                                                                        |
+| `docker`    | no       | Which Docker its jobs are given: `none` (the default), `own` for one of the runner's own, or `host` for the host's. See [usage.md](usage.md#docker-in-jobs) for what each allows, and [security.md](security.md#what-runners-can-do) before giving either. |
 
 The URL may end in `/` or `.git`, so one copied from a repository's page
 or a clone command works as it is. Spaces around the name and the labels
@@ -218,12 +224,14 @@ The runner, or `404` if there is none with that id.
 Start or stop the runner's container, and answer the runner as it is
 afterwards. Stopping gives the runner `GRS_STOP_TIMEOUT` seconds (30 by
 default) to stop cleanly before it is killed. Starting a running runner,
-or stopping a stopped one, is not an error.
+or stopping a stopped one, is not an error. A Docker of the runner's
+own is started before it, and stopped after it.
 
 ## `DELETE /api/runners/{id}`
 
 Removes the runner's container, stopping it first if it runs, and
-answers `204 No Content`. GitHub keeps listing the runner, offline,
+answers `204 No Content`. A Docker of the runner's own is removed with
+it: its container, and the volumes the two shared. GitHub keeps listing the runner, offline,
 until it drops it or it is removed under the repository's or
 organization's **Settings › Actions › Runners**.
 
@@ -262,16 +270,17 @@ Every failure is answered with a status and a body saying why:
 `field` is there when a single value is to blame, named as the domain
 names it: `URL`, `owner` or `repository` (a part of the URL), `runner
 name`, `registration token`, `label`, `lifecycle`, `CPU limit`,
-`memory limit`, `image`, `forge`, `scope`, `status` or `lines`.
+`memory limit`, `image`, `forge`, `scope`, `status`, `lines` or
+`engine access` (what `docker` asks for).
 
 | Status | When                                                                                        |
 | ------ | ------------------------------------------------------------------------------------------- |
-| `400`  | The body or the query is not what the endpoint takes: not JSON, or a missing or unknown field. |
+| `400`  | The body or the query is not what the endpoint takes: not JSON, a missing or unknown field, or `docker` and `host_docker` that do not say the same. |
 | `403`  | The request was sent to a name the panel is not served as, or by a page of another site.    |
 | `404`  | No runner has that id, or no endpoint has that path.                                        |
 | `409`  | Another runner already has that name for that URL.                                          |
 | `422`  | A value is invalid, or names an image that does not exist or serves another forge.         |
-| `502`  | Docker refused: the image could not be pulled, or the container not created or started.     |
+| `502`  | Docker refused: the image could not be pulled, or the container not created or started, or the runner not given a Docker of its own. |
 | `503`  | Docker cannot be reached.                                                                   |
 
 Some answers, as the server gives them:
@@ -285,6 +294,8 @@ Some answers, as the server gives them:
 422  {"error": "invalid runner name: ` ` is not allowed; only letters, digits, `-`, `_` and `.` are", "field": "runner name"}
 422  {"error": "there is no runner image `gitea`", "field": "image"}
 422  {"error": "invalid status: `asleep` is not a runner status", "field": "status"}
+422  {"error": "invalid engine access: `podman` is not none, host or own", "field": "engine access"}
+400  {"error": "`docker` is `own` and `host_docker` is `true`, which do not say the same: leave `host_docker` out, or have it agree"}
 ```
 
 Paths under `/api` that name no endpoint are answered in JSON too

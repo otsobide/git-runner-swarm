@@ -13,6 +13,9 @@ import {
 /** How often the panel asks for runners again, so their states stay current. */
 export const POLL_EVERY_MS = 5_000
 
+/** How often the panel asks for the images again, while one of them is being pulled. */
+export const IMAGE_POLL_EVERY_MS = 1_000
+
 function noFilters(): Required<RunnerFilters> {
   return { owner: '', repository: '', scope: '', status: '', label: '', q: '' }
 }
@@ -21,9 +24,11 @@ function noFilters(): Required<RunnerFilters> {
  * The panel's state: the runners the filters match, every runner (for the
  * summary and the filters' options), the images runners can be created
  * from, and what is under way. Kept current by asking again every
- * `pollEvery` milliseconds, until the scope it was created in ends.
+ * `pollEvery` milliseconds, until the scope it was created in ends. The
+ * images are asked for again only while one of them is being pulled,
+ * every `imagePollEvery` milliseconds.
  */
-export function useRunners(gateway: RunnersGateway, pollEvery = POLL_EVERY_MS) {
+export function useRunners(gateway: RunnersGateway, pollEvery = POLL_EVERY_MS, imagePollEvery = IMAGE_POLL_EVERY_MS) {
   const shown = ref<Runner[]>([])
   const all = ref<Runner[]>([])
   const images = ref<RunnerImage[]>([])
@@ -59,12 +64,63 @@ export function useRunners(gateway: RunnersGateway, pollEvery = POLL_EVERY_MS) {
     }
   }
 
+  // Each asking for the images is numbered, as each refresh is: an answer
+  // sent for before a pull was asked for says nothing of that pull, and
+  // must not be taken for how it ended.
+  let latestImages = 0
+  let nextImages: ReturnType<typeof setTimeout> | undefined
+  let ended = false
+  /** Who waits for the pull of an image to end, by the image's key. */
+  const awaited: { key: string; tell: (image: RunnerImage | undefined) => void }[] = []
+
   async function loadImages(): Promise<void> {
+    const mine = ++latestImages
+    clearTimeout(nextImages)
     try {
-      images.value = await gateway.listImages()
+      const answered = await gateway.listImages()
+      if (mine !== latestImages) return
+      images.value = answered
     } catch (error) {
+      if (mine !== latestImages) return
       loadError.value = asGatewayError(error)
     }
+    followPulls()
+  }
+
+  /**
+   * Tells whoever waits for a pull that it has ended, and asks for the
+   * images again in a while if one is still being pulled: only then is
+   * there anything about them to keep current.
+   */
+  function followPulls(): void {
+    for (const waiting of awaited.splice(0)) {
+      const image = images.value.find((image) => image.key === waiting.key)
+      if (image?.pull?.status === 'pulling') awaited.push(waiting)
+      else waiting.tell(image)
+    }
+    if (!ended && images.value.some((image) => image.pull?.status === 'pulling')) {
+      nextImages = setTimeout(() => void loadImages(), imagePollEvery)
+    }
+  }
+
+  /**
+   * Has an image pulled, and answers it once its pull has ended, as it
+   * then is: there or not, and with why if the pull failed. Meanwhile
+   * `images` says how far along the pull is. Fails as the gateway does
+   * when the pull cannot be asked for.
+   */
+  async function pullImage(key: string): Promise<RunnerImage> {
+    const pulling = await gateway.pullImage(key)
+    latestImages += 1
+    clearTimeout(nextImages)
+    images.value = images.value.some((image) => image.key === key)
+      ? images.value.map((image) => (image.key === key ? pulling : image))
+      : [...images.value, pulling]
+    return new Promise((resolve) => {
+      // An image no longer listed is one the panel no longer has.
+      awaited.push({ key, tell: (image) => resolve(image ?? { ...pulling, present: false, pull: null }) })
+      followPulls()
+    })
   }
 
   async function act(runner: Runner, action: (id: string) => Promise<unknown>): Promise<void> {
@@ -105,6 +161,10 @@ export function useRunners(gateway: RunnersGateway, pollEvery = POLL_EVERY_MS) {
   void loadImages()
   const poll = setInterval(() => void refresh(), pollEvery)
   onScopeDispose(() => clearInterval(poll))
+  onScopeDispose(() => {
+    ended = true
+    clearTimeout(nextImages)
+  })
 
   return {
     shown,
@@ -124,6 +184,8 @@ export function useRunners(gateway: RunnersGateway, pollEvery = POLL_EVERY_MS) {
     dismissNotice: () => {
       notice.value = null
     },
+    refreshImages: loadImages,
+    pullImage,
   }
 }
 

@@ -24,6 +24,7 @@ export interface SampleRunner {
   exit_code: number | null
   registration_failed: boolean
   created_at: number
+  docker: 'none' | 'own' | 'host'
 }
 
 const image = 'ghcr.io/actions/actions-runner:latest'
@@ -57,6 +58,7 @@ function runner(url: string, name: string, rest: Partial<SampleRunner> = {}): Sa
     exit_code: null,
     registration_failed: false,
     created_at: now - days,
+    docker: rest.host_docker === true ? 'host' : 'none',
     ...rest,
   }
 }
@@ -93,7 +95,12 @@ const runners: SampleRunner[] = [
     exit_code: 0,
     created_at: now - 2 * hours,
   }),
-  runner('https://github.com/quayside-dev/api', 'api-1', { labels: ['arm64'], cpus: '2', created_at: now - 20 * days }),
+  runner('https://github.com/quayside-dev/api', 'api-1', {
+    labels: ['arm64'],
+    cpus: '2',
+    docker: 'own',
+    created_at: now - 20 * days,
+  }),
   runner('https://github.com/quayside-dev/api', 'api-2', {
     labels: ['arm64'],
     status: 'restarting',

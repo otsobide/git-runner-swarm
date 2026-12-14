@@ -8,13 +8,14 @@
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixListener;
 use std::process::Command;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use bollard::Docker;
 use bollard::models::RestartPolicyNameEnum;
 use bollard::query_parameters::InspectContainerOptions;
 use swarm_application::ports::{
-    EnvironmentVariable, LaunchSpec, RestartPolicy, RunnerRuntime, RuntimeError,
+    EnvironmentVariable, LaunchSpec, PullProgress, RestartPolicy, RunnerRuntime, RuntimeError,
 };
 use swarm_docker::{DockerRuntime, EngineSocket, GpuDevices};
 use swarm_domain::{
@@ -486,14 +487,18 @@ impl Drop for RemovedImage {
 
 #[tokio::test]
 #[ignore = "needs a Docker engine and its registry; run with --include-ignored"]
-async fn pulls_an_image_it_lacks_and_again_once_it_has_it() {
+async fn pulls_an_image_it_lacks_saying_how_far_along_and_again_once_it_has_it() {
     let runtime = runtime();
     let image = ImageReference::new(PULLED_IMAGE).unwrap();
     let _removed = RemovedImage(PULLED_IMAGE);
     remove_image(PULLED_IMAGE);
+    let told = Mutex::new(Vec::new());
 
     let before = runtime.has_image(&image).await.unwrap();
-    runtime.pull_image(&image, &|_| {}).await.unwrap();
+    runtime
+        .pull_image(&image, &|progress| told.lock().unwrap().push(progress))
+        .await
+        .unwrap();
     let after = runtime.has_image(&image).await.unwrap();
     // Pulled again, as an image is to bring it up to date.
     runtime.pull_image(&image, &|_| {}).await.unwrap();
@@ -501,6 +506,12 @@ async fn pulls_an_image_it_lacks_and_again_once_it_has_it() {
     assert!(!before);
     assert!(after);
     assert!(runtime.has_image(&image).await.unwrap());
+    let told = told.into_inner().unwrap();
+    assert!(
+        told.windows(2).all(|pair| pair[0] < pair[1]),
+        "the pull went backwards, or said the same twice: {told:?}"
+    );
+    assert_eq!(told.last(), Some(&PullProgress::percent(100)), "{told:?}");
 }
 
 #[tokio::test]

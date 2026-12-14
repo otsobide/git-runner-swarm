@@ -26,6 +26,7 @@ use swarm_domain::{
 use crate::engine_socket::EngineSocket;
 use crate::gpu_devices::GpuDevices;
 use crate::labels;
+use crate::pull_progress::LayerProgress;
 
 /// What every runner's container is named, before its runner's id.
 const CONTAINER_PREFIX: &str = "git-runner-swarm-";
@@ -377,17 +378,23 @@ impl RunnerRuntime for DockerRuntime {
 
     /// Asks the engine to pull the image, which it does whether or not
     /// it has it: an image it has is checked against its registry, and
-    /// fetched again if its tag has moved.
+    /// fetched again if its tag has moved. How far along the pull is, is
+    /// worked out from what the engine says of each layer as it goes:
+    /// see [`LayerProgress`].
     async fn pull_image(
         &self,
         image: &ImageReference,
-        _progress: &(dyn Fn(PullProgress) + Send + Sync),
+        progress: &(dyn Fn(PullProgress) + Send + Sync),
     ) -> Result<(), RuntimeError> {
+        let mut layers = LayerProgress::default();
         let mut steps = self
             .docker
             .create_image(Some(pull_options(image)), None, None);
         while let Some(step) = steps.next().await {
-            step.map_err(|error| unpulled(image, error))?;
+            let step = step.map_err(|error| unpulled(image, error))?;
+            if let Some(further) = layers.advance(&step) {
+                progress(further);
+            }
         }
         Ok(())
     }

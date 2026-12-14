@@ -91,11 +91,11 @@ them says, each time a runner is answered. Only a `running` runner is
 busy. A name of more than 255 characters is cut short, ending in `…`.
 
 A runner can be `busy` with a `job` of `null`: it is seen at work, and
-the line that named its job is out of sight. That is every runner
-created by a panel older than this field. Such a runner prints its
-diagnostic log among its own lines, thousands of lines to a job, and is
-known to be at a job by them; the runners the panel creates now are told
-to keep that log to their files, and name their jobs.
+the line that named its job is out of sight. With GitHub's image that
+is most of a job's time: the image has its runners print their
+diagnostic log among their own lines, thousands of lines to a job. A
+runner is known to be at a job by them, and its job is named only in
+the first moments after it takes it.
 
 `busy` is `false` for a runner that runs no job, and also for one that
 could not be told to run one:

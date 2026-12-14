@@ -50,8 +50,9 @@ the runner registers with GitHub as its container starts.
   organization, with labels, taking job after job or a single job each.
 - **Shows every runner**, grouped by organization or user, each with a
   status lamp: running, restarting, failed, stopped.
-- **Says which job each runner is running**, and asks before stopping
-  or deleting a runner in the middle of one.
+- **Knows which runners are at work on a job**, naming the job when it
+  can, and asks before stopping or deleting a runner in the middle of
+  one.
 - **Shows each runner's logs**, kept current, so a runner that fails
   says why.
 - **Limits** the CPU and memory each runner may use, and, only when

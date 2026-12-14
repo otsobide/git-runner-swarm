@@ -113,10 +113,7 @@ runner image or one laid out like it: the runner in `/home/runner`, with
 its `config.sh` and `run.sh`, and `bash`.
 
 The panel tells which job a runner is running from what GitHub's runner
-writes to its output, and starts runners with
-`ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT=0`, so that they write there what
-they say of their jobs and not their whole diagnostic log, which
-GitHub's image has them print. An image that sends the runner's output
+writes to its output. An image that sends the runner's output
 elsewhere, or changes it, still runs jobs, but its runners are shown as
 *Running* and no more, and are stopped without the question a job would
 raise.

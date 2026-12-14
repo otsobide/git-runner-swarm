@@ -539,3 +539,288 @@ fn never_logs_the_password_or_a_session_however_much_it_is_told_to_log() {
         );
     }
 }
+
+/// A stand-in for GitHub's API, on a port of its own: it writes down what
+/// it is asked, issues one registration token, lists no runner and
+/// removes whatever it is asked to.
+struct GitHub {
+    address: String,
+    asked: Arc<Mutex<Vec<String>>>,
+}
+
+impl GitHub {
+    /// The registration token it issues.
+    const ISSUED: &'static str = "ISSUED0BY0THE0STAND0IN";
+
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let written = Arc::clone(&asked);
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                // A request is its first line and its headers: none the
+                // panel sends GitHub has a body.
+                let head: Vec<String> = reader
+                    .by_ref()
+                    .lines()
+                    .map_while(Result::ok)
+                    .take_while(|line| !line.is_empty())
+                    .collect();
+                let Some(request) = head.first() else {
+                    continue;
+                };
+                let authorization = head
+                    .iter()
+                    .find_map(|line| line.strip_prefix("authorization: "))
+                    .unwrap_or("");
+                written.lock().unwrap().push(format!(
+                    "{} as {authorization}",
+                    request.trim_end_matches(" HTTP/1.1")
+                ));
+                let (status, body) = if request.starts_with("POST ") {
+                    ("201 Created", format!(r#"{{"token":"{}"}}"#, Self::ISSUED))
+                } else if request.starts_with("DELETE ") {
+                    ("204 No Content", String::new())
+                } else {
+                    ("200 OK", r#"{"total_count":0,"runners":[]}"#.to_owned())
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        Self { address, asked }
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+/// The id of the one runner a body answers, a runner's or a list of one.
+fn id_in(body: &str) -> String {
+    let at = body.find(r#""id":""#).expect("a runner") + r#""id":""#.len();
+    body[at..at + 36].to_owned()
+}
+
+#[test]
+fn has_no_account_on_github_unless_it_is_given_a_token() {
+    let server = Server::start(&[]);
+    let runner = r#"{"url":"https://github.com/otsobide/mindweaver","name":"builder"}"#;
+
+    let (_, forges) = server.request("GET", "/api/forges", None);
+    let (created, body) = server.request("POST", "/api/runners", Some(runner));
+
+    assert_eq!(forges, r#"[{"forge":"github","account":false}]"#);
+    assert_eq!(created, 422);
+    assert!(body.contains(r#""field":"registration token""#), "{body}");
+    assert!(!server.logged("account on GitHub"));
+}
+
+#[test]
+fn asks_the_github_it_is_told_of_with_the_token_it_is_told() {
+    let github = GitHub::start();
+    let token = "ghp_THE0PANELS0OWN0TOKEN";
+    let server = Server::start(&[
+        ("GRS_GITHUB_TOKEN", token),
+        ("GRS_GITHUB_API", &github.address),
+    ]);
+    let runner = r#"{"url":"https://github.com/otsobide/mindweaver","name":"builder"}"#;
+
+    let (_, forges) = server.request("GET", "/api/forges", None);
+    let (created, body) = server.request("POST", "/api/runners", Some(runner));
+    let (deleted, _) = server.request("DELETE", &format!("/api/runners/{}", id_in(&body)), None);
+
+    assert_eq!(forges, r#"[{"forge":"github","account":true}]"#);
+    assert_eq!(created, 201, "{body}");
+    assert!(
+        body.contains(r#""github":{"status":"unregistered","busy":false}"#),
+        "{body}"
+    );
+    assert_eq!(deleted, 204);
+    let asked = github.asked();
+    assert_eq!(
+        asked[0],
+        format!(
+            "POST /repos/otsobide/mindweaver/actions/runners/registration-token as Bearer {token}"
+        )
+    );
+    assert!(
+        asked.contains(&format!(
+            "GET /repos/otsobide/mindweaver/actions/runners?per_page=100&page=1 as Bearer {token}"
+        )),
+        "{asked:?}"
+    );
+    assert!(server.logged("the panel has an account on GitHub"));
+    assert!(server.logged(&format!("api={}", github.address)));
+    assert!(server.logged("runners=https://github.com"));
+    assert!(server.logged("sent unencrypted"));
+}
+
+#[test]
+fn uses_its_token_only_for_runners_of_the_github_it_is_told_it_is_of() {
+    let github = GitHub::start();
+    let server = Server::start(&[
+        ("GRS_GITHUB_TOKEN", "ghp_THE0PANELS0OWN0TOKEN"),
+        ("GRS_GITHUB_API", &github.address),
+        ("GRS_GITHUB_URL", "https://github.example.com"),
+    ]);
+    let ours = r#"{"url":"https://github.example.com/otsobide/mindweaver","name":"builder"}"#;
+    let theirs = r#"{"url":"https://github.com/otsobide/mindweaver","name":"builder"}"#;
+
+    let (created, _) = server.request("POST", "/api/runners", Some(ours));
+    let (refused, body) = server.request("POST", "/api/runners", Some(theirs));
+
+    assert_eq!(created, 201);
+    assert_eq!(refused, 422);
+    assert!(
+        body.contains("the panel has no account on github at https://github.com"),
+        "{body}"
+    );
+    assert_eq!(
+        github
+            .asked()
+            .iter()
+            .filter(|asked| asked.starts_with("POST "))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn deletes_a_runner_and_says_so_when_github_cannot_be_told() {
+    // A port nothing listens on: one the system gave out, and got back.
+    let nowhere = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let server = Server::start(&[
+        ("GRS_GITHUB_TOKEN", "ghp_THE0PANELS0OWN0TOKEN"),
+        ("GRS_GITHUB_API", &format!("http://{nowhere}")),
+    ]);
+    let runner =
+        r#"{"url":"https://github.com/otsobide/mindweaver","name":"builder","token":"AESOHC2S"}"#;
+
+    let (created, body) = server.request("POST", "/api/runners", Some(runner));
+    let (listed, runners) = server.request("GET", "/api/runners", None);
+    let (deleted, _) = server.request("DELETE", &format!("/api/runners/{}", id_in(&body)), None);
+    let (_, left) = server.request("GET", "/api/runners", None);
+    thread::sleep(Duration::from_millis(100));
+
+    assert_eq!(created, 201, "{body}");
+    assert_eq!(listed, 200);
+    assert!(runners.contains(r#""github":null"#), "{runners}");
+    assert_eq!(deleted, 204);
+    assert_eq!(left, "[]");
+    assert!(server.logged("are shown without what their forge says of them"));
+    assert!(server.logged("deleted the runner, but its forge still lists it"));
+}
+
+#[test]
+fn refuses_to_start_with_a_github_token_or_address_it_cannot_use() {
+    let (status, log) = refused(&[("GRS_GITHUB_TOKEN", "ghp_MISTYPED TOKEN")]);
+    let (api, api_log) = refused(&[("GRS_GITHUB_API", "api.github.com")]);
+
+    assert_eq!(status.code(), Some(1));
+    assert!(log.contains("GRS_GITHUB_TOKEN is not a token"), "{log}");
+    assert!(!log.contains("ghp_MISTYPED"), "{log}");
+    assert_eq!(api.code(), Some(1));
+    assert!(
+        api_log.contains(
+            "GRS_GITHUB_API is `api.github.com`, which is not the address of GitHub's API"
+        ),
+        "{api_log}"
+    );
+}
+
+#[test]
+fn never_logs_its_github_token_nor_the_tokens_github_issues_it() {
+    let github = GitHub::start();
+    let token = "ghp_NEVER0LOGGED0GITHUB0TOKEN";
+    let server = Server::start(&[
+        ("GRS_GITHUB_TOKEN", token),
+        ("GRS_GITHUB_API", &github.address),
+        ("RUST_LOG", "trace"),
+    ]);
+    let runner = r#"{"url":"https://github.com/otsobide/mindweaver","name":"log-check"}"#;
+
+    let (created, body) = server.request("POST", "/api/runners", Some(runner));
+    let (listed, _) = server.request("GET", "/api/runners", None);
+    let (deleted, _) = server.request("DELETE", &format!("/api/runners/{}", id_in(&body)), None);
+    thread::sleep(Duration::from_millis(100));
+
+    assert_eq!((created, listed, deleted), (201, 200, 204), "{body}");
+    assert!(github.asked().len() >= 3, "{:?}", github.asked());
+    assert!(server.logged("TRACE"), "it logged nothing at trace level");
+    assert!(
+        server.logged("asked GitHub"),
+        "it did not log what it asked"
+    );
+    for secret in [token, GitHub::ISSUED] {
+        assert!(
+            !server.logged(secret),
+            "{}",
+            server.log.lock().unwrap().join("\n")
+        );
+    }
+}
+
+#[test]
+fn replaces_a_runner_done_with_its_job_with_no_one_asking() {
+    let github = GitHub::start();
+    let server = Server::start(&[
+        ("GRS_GITHUB_TOKEN", "ghp_THE0PANELS0OWN0TOKEN"),
+        ("GRS_GITHUB_API", &github.address),
+    ]);
+    let runner = r#"{"url":"https://github.com/otsobide/mindweaver","name":"pool-1","lifecycle":"ephemeral","replace":true}"#;
+    let (created, body) = server.request("POST", "/api/runners", Some(runner));
+    assert_eq!(created, 201, "{body}");
+    let first = id_in(&body);
+
+    // Kept in memory, a runner runs nothing and so never finishes a job
+    // of its own: stopped, it has exited with 0, as one that did.
+    let (stopped, _) = server.request("POST", &format!("/api/runners/{first}/stop"), None);
+    assert_eq!(stopped, 200);
+
+    // Nothing is asked of the panel's API meanwhile but what there is.
+    let replaced = (0..150).find_map(|_| {
+        thread::sleep(Duration::from_millis(100));
+        let (_, listed) = server.request("GET", "/api/runners", None);
+        (listed.matches(r#""id":""#).count() == 1 && id_in(&listed) != first).then_some(listed)
+    });
+
+    let replaced = replaced.expect("the runner was not replaced within 15 seconds");
+    assert!(replaced.contains(r#""name":"pool-1""#), "{replaced}");
+    assert!(replaced.contains(r#""status":"running""#), "{replaced}");
+    assert!(replaced.contains(r#""replace":true"#), "{replaced}");
+    let tokens = github
+        .asked()
+        .iter()
+        .filter(|asked| asked.starts_with("POST "))
+        .count();
+    assert_eq!(tokens, 2, "{:?}", github.asked());
+    assert!(server.logged("replaced a runner that finished its job"));
+}
+
+#[test]
+fn stops_cleanly_when_terminated_with_an_account_on_github() {
+    let github = GitHub::start();
+    let mut server = Server::start(&[
+        ("GRS_GITHUB_TOKEN", "ghp_THE0PANELS0OWN0TOKEN"),
+        ("GRS_GITHUB_API", &github.address),
+    ]);
+    assert_eq!(server.request("GET", "/api/health", None).0, 200);
+
+    let status = server.terminate();
+
+    assert!(status.success(), "{status}");
+    thread::sleep(Duration::from_millis(100));
+    assert!(server.logged("stopped"));
+    assert!(!server.logged("stopped while setting runners right"));
+}

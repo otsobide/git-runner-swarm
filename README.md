@@ -21,6 +21,10 @@ and which are failing, and start, stop or delete them.
   one.
 - **Shows each runner's logs**, kept current, so a runner that fails
   says why.
+- **Asks GitHub itself, if given a token**, which it does not need: it
+  then gets each runner's registration token, removes deleted runners
+  from GitHub, shows what GitHub says of each (idle, busy, offline),
+  and replaces a runner taking one job with a new one after each job.
 - **Limits** the CPU and memory each runner may use, and, only when
   asked, gives a runner's jobs the host's Docker to build images and run
   containers with, or the host's GPUs (AMD, Intel or NVIDIA) to render,
@@ -28,7 +32,7 @@ and which are failing, and start, stop or delete them.
 - **Stores nothing but Docker**: a runner is a container, with its
   definition in the container's labels. The panel can be stopped or
   upgraded while the runners carry on.
-- **Runs as one small container** (about 54 MB, for amd64 and arm64): a
+- **Runs as one small container** (about 60 MB, for amd64 and arm64): a
   Rust backend and a Vue panel, given the host's Docker socket. Light
   and dark mode, on a desktop or a phone.
 - **Asks for a password**, when it is given one: a login for the panel,
@@ -62,6 +66,11 @@ compose up -d`. Open <http://localhost:8080>. Then, for each runner:
 The runner registers with GitHub as its container starts, and shows as
 *Idle* in the repository's runners a few seconds later.
 
+Step 1 can be left to the panel: given a personal access token of
+yours, it asks GitHub for each runner's token. It is optional, and not
+a small thing to hand over: see
+[an account on GitHub](docs/usage.md#an-account-on-github).
+
 ## Before you expose it
 
 Whoever can reach the panel controls the host's Docker, which is root
@@ -84,7 +93,8 @@ Using it:
 - [Configuration](docs/configuration.md): every setting; pinning or
   customizing the runner image.
 - [Security](docs/security.md): keeping the panel private, the
-  password, tokens, public repositories.
+  password, tokens, what a GitHub token given to the panel can do,
+  public repositories.
 - [API](docs/api.md): the JSON API, for scripts.
 
 Working on it:
@@ -92,15 +102,19 @@ Working on it:
 - [Architecture](docs/architecture.md): how it is built, and why.
 - [Development](docs/development.md): setting up, conventions, git flow.
 - [Testing](docs/testing.md): every level of tests, and CI.
-- [Extending](docs/extending.md): another runner image, forge or engine.
+- [Extending](docs/extending.md): another runner image, forge, engine,
+  or account on a forge.
 
 ## Status
 
 GitHub Actions runners only, for now; Gitea and Forgejo runners are
 planned, as adapters of their own. Known limitations:
 
-- Deleting a runner does not remove it from GitHub's list: GitHub drops
-  it, offline, after a while, or it can be removed by hand.
+- Deleting a runner does not remove it from GitHub's list unless the
+  panel is given a GitHub token: without one, GitHub drops it, offline,
+  after a while, or it can be removed by hand.
+- The panel's account on GitHub is a personal access token; a GitHub
+  App, narrower, is not supported yet.
 - The login is one password shared by everyone who uses the panel, not
   accounts, and the panel serves plain HTTP: beyond localhost, it
   still belongs behind a tunnel or a proxy that serves HTTPS.

@@ -27,6 +27,8 @@ export function useRunners(gateway: RunnersGateway, pollEvery = POLL_EVERY_MS) {
   const shown = ref<Runner[]>([])
   const all = ref<Runner[]>([])
   const images = ref<RunnerImage[]>([])
+  /** Whether the panel has an account on GitHub, so a runner needs no token given. */
+  const account = ref(false)
   const filters = reactive(noFilters())
   const loading = ref(true)
   /** Why the runners could not be loaded the last time they were asked for. */
@@ -67,6 +69,19 @@ export function useRunners(gateway: RunnersGateway, pollEvery = POLL_EVERY_MS) {
     }
   }
 
+  /**
+   * Whether the panel has an account on GitHub. Taken for none when it
+   * cannot be asked: the form then asks for a token, which always works.
+   */
+  async function loadAccount(): Promise<void> {
+    try {
+      const forges = await gateway.listForges()
+      account.value = forges.some((forge) => forge.forge === 'github' && forge.account)
+    } catch {
+      account.value = false
+    }
+  }
+
   async function act(runner: Runner, action: (id: string) => Promise<unknown>): Promise<void> {
     busy.add(runner.id)
     try {
@@ -103,6 +118,7 @@ export function useRunners(gateway: RunnersGateway, pollEvery = POLL_EVERY_MS) {
 
   void refresh()
   void loadImages()
+  void loadAccount()
   const poll = setInterval(() => void refresh(), pollEvery)
   onScopeDispose(() => clearInterval(poll))
 
@@ -124,6 +140,7 @@ export function useRunners(gateway: RunnersGateway, pollEvery = POLL_EVERY_MS) {
     dismissNotice: () => {
       notice.value = null
     },
+    account,
   }
 }
 

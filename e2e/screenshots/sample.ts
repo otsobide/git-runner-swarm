@@ -26,6 +26,8 @@ export interface SampleRunner {
   created_at: number
   busy: boolean
   job: string | null
+  replace: boolean
+  github: { status: 'online' | 'offline' | 'unregistered'; busy: boolean } | null
 }
 
 const image = 'ghcr.io/actions/actions-runner:latest'
@@ -61,6 +63,8 @@ function runner(url: string, name: string, rest: Partial<SampleRunner> = {}): Sa
     created_at: now - days,
     busy: false,
     job: null,
+    replace: false,
+    github: null,
     ...rest,
   }
 }
@@ -133,6 +137,9 @@ export const sampleImages = [
     description: "GitHub's official runner image: the Actions runner on Ubuntu, and nothing else",
   },
 ]
+
+/** A panel left to its defaults has no account on GitHub. */
+export const sampleForges = [{ forge: 'github', account: false }]
 
 /** What gpu-1 has logged: registering, connecting, and two jobs. */
 export const sampleLog = [

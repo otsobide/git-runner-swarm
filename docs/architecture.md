@@ -47,7 +47,8 @@ application only on the domain, and the adapters on the application.
   │ swarm-http │ ──▶ │ swarm-application               │ ──▶ │ swarm-docker    │ RunnerRuntime
   │  API + web │     │  RunnerService (the use cases)  │     │ swarm-memory    │
   └────────────┘     │  ports: RunnerRuntime,          │     ├─────────────────┤
-                     │         RunnerImage             │ ──▶ │ swarm-github    │ RunnerImage
+                     │         RunnerImage,            │ ──▶ │ swarm-github    │ RunnerImage,
+                     │         ForgeAccount            │     │                 │ ForgeAccount
                      │ swarm-domain                    │     └─────────────────┘
                      │  value objects, Runner, filters │
                      └─────────────────────────────────┘
@@ -56,10 +57,10 @@ application only on the domain, and the adapters on the application.
 | Crate               | Layer                          | Depends on                                     |
 | ------------------- | ------------------------------ | ---------------------------------------------- |
 | `swarm-domain`      | domain                         | nothing but `thiserror` and `uuid`             |
-| `swarm-application` | application: use cases, ports  | `swarm-domain`                                 |
+| `swarm-application` | application: use cases, ports  | `swarm-domain`, `tracing`                      |
 | `swarm-docker`      | driven adapter: runtime        | `swarm-application`, `bollard`                 |
 | `swarm-memory`      | driven adapter: runtime        | `swarm-application`                            |
-| `swarm-github`      | driven adapter: runner image   | `swarm-application`                            |
+| `swarm-github`      | driven adapters: image, account | `swarm-application`, `hyper`, `rustls`         |
 | `swarm-http`        | driving adapter: API, web      | `swarm-application`, `axum`, `tower-http`, `uuid` |
 | `swarm-server`      | composition root (the binary)  | all of the above, `tokio`, `tracing`           |
 
@@ -83,6 +84,7 @@ panel, which uses it to mark the input at fault.
 | `ForgeAddress`      | where a forge is                                | `http` or `https`, a hostname or IPv4 address, an optional port, no path or credentials   |
 | `RunnerScope`       | what a runner serves: an owner or a repository  | read from a URL with one path segment (owner) or two (repository); `.git` and `/` dropped |
 | `RegistrationToken` | the token a runner registers with               | 1–512 characters, no whitespace; its `Debug` output is redacted                           |
+| `AccessToken`       | the token the panel's account on a forge acts with | 1–512 visible ASCII characters; its `Debug` output is redacted                         |
 | `ImageReference`    | a container image                               | 1–512 characters, no whitespace                                                           |
 | `Forge`             | which forge                                     | `github` (Gitea and Forgejo to come)                                                      |
 | `RunnerLifecycle`   | how many jobs a runner takes                    | `persistent` (job after job) or `ephemeral` (one job)                                     |
@@ -91,6 +93,7 @@ panel, which uses it to mark the input at fault.
 | `RunnerLimits`      | a runner's limits                               | a CPU limit and a memory limit, each optional                                             |
 | `EngineAccess`      | whether jobs may use the runner's engine        | `isolated` (the default) or `host`                                                        |
 | `GpuAccess`         | whether jobs may use the host's GPUs            | `none` (the default) or `host`                                                            |
+| `Replacement`       | whether a runner is replaced once its job is done | `never` (the default) or `after-each-job`                                               |
 | `LogTail`           | how many of a runner's latest log lines to read | 1 to 5000 lines, 200 unless asked                                                         |
 | `LogLine`           | one line a runner logged                        | its text, and the output it went to: `stdout` or `stderr`                                 |
 | `RunnerStatus`      | what its container is doing                     | `created`, `running`, `restarting`, `paused`, `exited` or `dead`                          |
@@ -99,16 +102,20 @@ panel, which uses it to mark the input at fault.
 Built from these:
 
 - `RunnerDefinition`: what a runner was created as (id, forge, scope,
-  name, labels, lifecycle, limits, engine access, GPU access), and the rule across runners: two runners
+  name, labels, lifecycle, limits, engine access, GPU access, replacement), and the rule across runners: two runners
   **conflict** when they would register under the same name in the same
   scope, since the forge would let the second replace the first.
+  `with_id` makes the runner one is replaced by: the same definition
+  under another id.
 - `Runner`: a definition plus what the runtime says of it now: image,
   status, exit code, creation time. A runner whose container exited
   with 78 **could not register**: the one code every runner image's
   command keeps for that, so the panel can tell such a runner from one
-  that failed at its work. And whether it is **busy**, running a job,
-  with the job's name when that could be told too: only a running
-  runner is, and it is not the runtime that says so (see
+  that failed at its work. A runner taking one job whose container
+  exited with 0 **finished its job**, which is the runner to replace,
+  when it is to be. And whether it is **busy**, running a job, with the
+  job's name when that could be told too: only a running runner is, and
+  it is not the runtime that says so (see
   [what a runner is doing](#what-a-runner-is-doing)).
 - `RunnerFilter`: which runners a list asks for (forge, owner,
   repository, scope kind, status, label, free text), and whether one
@@ -117,8 +124,9 @@ Built from these:
 ### `swarm-application`: the use cases and their ports
 
 `RunnerService` holds one method per use case: `create`, `list`,
-`get`, `start`, `stop`, `delete`, `logs` and `health`. It needs two
-things from outside, declared as ports (`swarm_application::ports`):
+`get`, `start`, `stop`, `delete`, `logs`, `health`, `forge_views` and
+`reconcile`. It needs two things from outside, and can use a third,
+declared as ports (`swarm_application::ports`):
 
 ```rust
 /// Where runners run and are kept.
@@ -144,6 +152,16 @@ pub trait RunnerImage: Send + Sync {
     fn launch_spec(&self, runner: &RunnerDefinition, token: &RegistrationToken) -> LaunchSpec;
     fn activity(&self, log: &[LogLine]) -> RunnerActivity;
 }
+
+/// A forge, through an account the panel has on it. Optional.
+#[async_trait]
+pub trait ForgeAccount: Send + Sync {
+    fn forge(&self) -> Forge;
+    fn address(&self) -> &ForgeAddress;
+    async fn registration_token(&self, scope: &RunnerScope) -> Result<RegistrationToken, ForgeError>;
+    async fn runners(&self, scope: &RunnerScope) -> Result<Vec<ForgeRunner>, ForgeError>;
+    async fn remove_runner(&self, scope: &RunnerScope, name: &RunnerName) -> Result<(), ForgeError>;
+}
 ```
 
 A `LaunchSpec` is everything an image needs its container started with:
@@ -160,6 +178,31 @@ key: the adapter of that forge running that image, or the forge's
 default when none does, as for a runner created before the panel was
 told another tag.
 
+A `ForgeAccount` is what the panel can ask a forge itself, rather than
+a person: a registration token for a scope, the runners the forge lists
+there (each with its name, whether it is online, whether it is busy),
+and to forget one by its name. A service has none unless it is given
+one (`RunnerService::with_account`), and every use case works without:
+`create` then needs a token given, `delete` tells the forge nothing,
+and `forge_views` answers nothing. An account says which forge it is
+on and where that forge is, and is asked only about runners there: a
+runner of the same kind of forge served at another address is never
+named to it. The
+port is where another way of holding an account, a GitHub App for one,
+would be another adapter. `ForgeError` says why a forge did not do
+what was asked: the token refused, and what it must be allowed; the
+scope not found; the forge out of reach; or anything else.
+
+What a forge says of the runners is remembered for a short while
+(`forge_view.rs`), so listing them, which the panel does every five
+seconds, asks the forge once for each scope and then not again for 30
+seconds: a GitHub token is answered 5000 requests an hour, which
+asking on every list would spend on seven scopes. After the panel
+itself changes a runner of a scope, the forge is asked afresh, and its
+word kept five seconds only for the next half minute, since a runner
+just created registers within seconds. A forge that does not answer is
+remembered as well, not asked again at once, and logged once.
+
 Two rules live in the use cases, as no adapter could hold them:
 
 - **Runners are created one at a time.** A name is found free and then
@@ -171,17 +214,34 @@ Two rules live in the use cases, as no adapter could hold them:
   have one that cannot register ask its forge the same thing for ever.
   Docker cannot tell the two apart, so `list` stops any runner it finds
   being restarted after exiting with 78, and lists it as it then is.
-  The panel lists every five seconds while it is open, so such a runner
-  loops for a few seconds; with no panel open and nothing else listing,
-  it loops until something does.
+  So does `reconcile`, which the server calls every ten seconds, panel
+  open or not: such a runner loops for a few seconds at most.
+- **A runner to be replaced is replaced once it has finished its
+  job.** `reconcile` finds the runners whose definition says so and
+  whose container exited with 0, and for each: asks the forge for a
+  token, then, under the lock runners are created under and if the
+  runner is still there and still finished, launches another of the
+  same definition under a new id, and removes the finished one. In
+  that order, so a forge that issues no token costs no runner (the
+  finished one stays and is tried again), and one slow to answer keeps
+  no one from creating a runner meanwhile. For as long as
+  both exist, two of the panel's runners go by one name in one scope,
+  the one case they do; a finished runner found with a newer one of its
+  name beside it (the panel stopped between the two steps) is only
+  removed. A runner that exited with anything else, 78 included, is
+  left as it is: another in its place would likely do the same, for
+  ever. There is no pool: N runners replaced after each job are N
+  runners always there.
 
 `RunnerError` says why a use case failed: no such runner, the name is
 taken in that scope, no such image, an image of another forge, no image
-for the forge, or a `RuntimeError` (the engine unreachable, an image it
-could not pull, a container it could not create or start).
+for the forge, a token needed with no account to ask for one, a runner
+that cannot be replaced (it takes job after job, or there is no
+account), a `ForgeError`, or a `RuntimeError` (the engine unreachable,
+an image it could not pull, a container it could not create or start).
 
-`testing.rs` holds a fake runtime and a fake image for the use cases'
-own unit tests.
+`testing.rs` holds a fake runtime, a fake image and a fake account for
+the use cases' own unit tests.
 
 #### What a runner is doing
 
@@ -277,6 +337,7 @@ The `RunnerRuntime` adapter for a Docker engine, through `bollard`.
 | `git-runner-swarm.memory`    | its memory limit, `4g`; missing for none (since 0.2)            |
 | `git-runner-swarm.engine`    | `host` when its jobs are given Docker; missing if not (since 0.2) |
 | `git-runner-swarm.gpu`       | `host` when its jobs are given the GPUs; missing if not (since 0.3) |
+| `git-runner-swarm.replace`   | `after-each-job` when it is replaced once its job is done; missing if not (since 0.4) |
 
 Labels are fixed when a container is created, so a runner's definition
 never changes after creation: to change one, delete the runner and
@@ -396,6 +457,35 @@ before it); every other line is passed over, whichever output it was
 written to. Should the runner change its words, its runners are listed
 as running no job, not as running a wrong one.
 
+#### An account on GitHub
+
+`GitHubTokenAccount` is the `ForgeAccount` for GitHub, held as a
+personal access token and asked through GitHub's REST API:
+
+| Asked                    | Request                                                                                   |
+| ------------------------ | ----------------------------------------------------------------------------------------- |
+| a registration token     | `POST /repos/{owner}/{repo}/actions/runners/registration-token`, or `/orgs/{org}/…`        |
+| the runners of a scope   | `GET /repos/{owner}/{repo}/actions/runners?per_page=100&page=N`, or `/orgs/{org}/…`, page after page |
+| to forget a runner       | the list, for the id GitHub gives the runner of that name, then `DELETE …/actions/runners/{id}` |
+
+A scope with a repository is the repository's; one without is an
+organization's, GitHub having no runners for a personal account.
+
+The token goes in each request's `Authorization` header, to the API's
+address (`GRS_GITHUB_API`) and nowhere else: no redirect is followed.
+Each request is given ten seconds. What GitHub answers is turned into
+a `ForgeError` in the user's terms: `401` is a token GitHub does not
+know; `403`, one it does not let through, with the permission that
+takes for a repository's runners or an organization's; `404`, a scope
+GitHub does not know or show the token; a redirect, a scope that
+moved; a spent rate limit and anything else, a failure.
+
+The client is `hyper`'s, which the Docker client and the server
+already bring, over `rustls` with the system's root certificates
+(`SSL_CERT_FILE`, when set) and `aws-lc-rs`, the cryptography `rustls`
+defaults to. So there is no OpenSSL to install or link; `aws-lc` is C
+and assembly, which Cargo builds with the target's C compiler.
+
 ### `swarm-memory`: runners kept in memory
 
 A `RunnerRuntime` that keeps runners in a map and runs nothing: to try
@@ -454,9 +544,18 @@ What it protects, and what it leaves to a tunnel or a proxy, is in
 The binary, `git-runner-swarm`. The only code that knows every adapter.
 It reads the configuration from the environment (`config.rs`, see
 [configuration.md](configuration.md)), builds the runtime and the
-images, hands them to a `RunnerService`, and serves the router. Logs go
+images, hands them to a `RunnerService`, with an account on GitHub if
+it is given a token, and serves the router. Logs go
 to stderr, in colour only on a terminal. On SIGTERM or Ctrl-C it
 finishes the requests under way and exits; runners are left running.
+
+Beside the router, one task runs for as long as the server serves: it
+calls `RunnerService::reconcile` every ten seconds, which is what
+replaces finished runners and stops those that cannot register with no
+one looking at the panel. It runs with or without an account. Asked to
+stop, the server lets a pass under way finish, for five seconds at
+most, so a runner is not left half replaced; if it is, the next start
+sets it right.
 
 Run as `git-runner-swarm healthcheck`, it serves nothing: it asks the
 panel serving on the configured address for `GET /api/health`, and
@@ -473,7 +572,9 @@ exits 0 if that answers `200`, 1 with the reason if not.
 4. It lists the existing runners, and refuses the new one (`409`) if
    another has the same name in the same scope, ignoring case. From
    here to the runner's launch, no other runner is created.
-5. The image adapter turns the definition and the token into a
+5. Given no token, it asks the account on the runner's forge for one;
+   with no account there, the runner was refused at step 3 (`422`). The
+   image adapter turns the definition and the token into a
    `LaunchSpec`.
 6. The runtime pulls the image if Docker lacks it, finds the groups of
    the GPUs' devices if the runner is given them, creates the container
@@ -482,8 +583,9 @@ exits 0 if that answers `200`, 1 with the reason if not.
    The API answers `201` with the runner as Docker now reports it.
 
 From then on the panel only reads containers. Every list of runners
-asks Docker afresh, and reads the end of each running runner's log for
-the job it is running.
+asks Docker afresh, reads the end of each running runner's log for the
+job it is running, and, with an account on GitHub, is answered with
+what GitHub says of each runner.
 
 ## The web panel
 
@@ -497,7 +599,8 @@ web/src/
                             grouping by owner, filters as a query
   core/gateway.ts           the port: RunnersGateway, and GatewayError (message, status, field)
   adapters/httpGateway.ts   the port over the HTTP API
-  state/useRunners.ts       the panel's state: runners, filters, images, busy runners, notices
+  state/useRunners.ts       the panel's state: runners, filters, images, busy runners, notices,
+                            and whether the panel has an account on GitHub
   components/               the page's parts (below)
   testing/fakeGateway.ts    an in-memory gateway for tests
   styles/                   tokens.css (colours, type, spacing) and base.css
@@ -551,15 +654,17 @@ The `Dockerfile` has three stages: Node builds the web panel, Rust
 builds the server (with Cargo's registry and target directory as build
 caches), and both land in `gcr.io/distroless/cc-debian13`, which holds
 the C runtime the binary needs and nothing else: no shell, no package
-manager. The image is about 54 MB. With nothing in it to check the panel
+manager. The image is about 60 MB, a tenth of it the TLS the panel
+speaks to GitHub's API. With nothing in it to check the panel
 with, its `HEALTHCHECK` is the panel's own binary, run as
 `git-runner-swarm healthcheck`.
 
 It is built for linux/amd64 and linux/arm64. The two build stages run on
 the platform doing the build, whichever the image is for: the web panel
 is the same files on every platform, and the server is cross-compiled
-for the image's (`--target`, with a cross linker; no dependency compiles
-C). Only the last stage, which runs nothing, is of the image's platform,
+for the image's (`--target`, with a cross C compiler, which links it
+and builds the one dependency that is not Rust alone: `aws-lc`, the
+cryptography under the TLS spoken to GitHub's API). Only the last stage, which runs nothing, is of the image's platform,
 so building for arm64 on amd64 emulates nothing and takes as long as
 building for amd64. Releases are published to Docker Hub by the
 `release` workflow (see [development.md](development.md#releasing)). It runs as root, because reaching the
@@ -572,11 +677,26 @@ way (see [security.md](security.md)).
   panel can never disagree with Docker about which runners exist. The
   cost is that a runner's definition is fixed at creation, and the
   panel only knows what labels can hold.
-- **No forge credentials.** The panel is given a registration token per
-  runner, never a GitHub token. So it cannot remove a runner's
-  registration when the runner is deleted, nor fetch tokens itself:
-  GitHub drops offline runners on its own (a day for an ephemeral one,
-  two weeks for another), or they are removed by hand.
+- **No forge credentials, unless given.** Left as it comes, the panel
+  holds no credential of GitHub's: it is given a registration token per
+  runner, which expires within the hour and registers runners and
+  nothing else. So it cannot remove a runner's registration when the
+  runner is deleted, nor fetch tokens itself: GitHub drops offline
+  runners on its own (a day for an ephemeral one, two weeks for
+  another), or they are removed by hand. That stays the default,
+  because the alternative is not small. Given a personal access token
+  (`GRS_GITHUB_TOKEN`), the panel fetches tokens, removes
+  registrations, shows GitHub's view and replaces runners after each
+  job; and it then holds a secret that lasts, that GitHub cannot limit
+  to runners alone (a repository's takes its **Administration**), that
+  anyone who reaches a panel without a login can use through it, and
+  that `docker inspect` shows on the host. It also makes the panel
+  depend on GitHub's API and its rate limit, which is why what GitHub
+  says is remembered for a while, and why nothing fails when GitHub
+  does: a runner is still listed, and still deleted. A personal access
+  token was chosen over a GitHub App for being one setting to give; an
+  App, narrower and not tied to a person, would be another adapter of
+  the same port.
 - **A runner's job is read in its log.** It needs no credential and
   nothing of GitHub, and shows a job within seconds of the runner taking
   it. The costs: a question to Docker for each running runner on every

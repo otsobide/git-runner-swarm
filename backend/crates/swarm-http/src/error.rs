@@ -3,7 +3,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use swarm_application::RunnerError;
-use swarm_application::ports::RuntimeError;
+use swarm_application::ports::{ForgeError, RuntimeError};
 use swarm_domain::InvalidValue;
 
 /// Why a request failed, answered as a status and a JSON body:
@@ -61,7 +61,16 @@ impl ApiError {
                 }
                 RunnerError::Runtime(
                     RuntimeError::ImageUnavailable { .. } | RuntimeError::Failed(_),
+                )
+                | RunnerError::Forge(
+                    ForgeError::Refused { .. } | ForgeError::Unreachable(_) | ForgeError::Failed(_),
                 ) => StatusCode::BAD_GATEWAY,
+                RunnerError::TokenNeeded { .. }
+                | RunnerError::ReplacementNeedsAccount { .. }
+                | RunnerError::ReplacementNeedsOneJob
+                | RunnerError::Forge(ForgeError::ScopeNotFound { .. }) => {
+                    StatusCode::UNPROCESSABLE_ENTITY
+                }
             },
             ApiError::NotLoggedIn | ApiError::WrongPassword => StatusCode::UNAUTHORIZED,
             ApiError::TooManyGuesses(_) => StatusCode::TOO_MANY_REQUESTS,
@@ -77,6 +86,11 @@ impl ApiError {
                 RunnerError::UnknownImage(_) | RunnerError::ImageForgeMismatch { .. },
             ) => Some("image"),
             ApiError::Runner(RunnerError::NoImageForForge(_)) => Some("forge"),
+            ApiError::Runner(RunnerError::TokenNeeded { .. }) => Some("registration token"),
+            ApiError::Runner(RunnerError::Forge(ForgeError::ScopeNotFound { .. })) => Some("URL"),
+            ApiError::Runner(
+                RunnerError::ReplacementNeedsAccount { .. } | RunnerError::ReplacementNeedsOneJob,
+            ) => Some("replacement"),
             _ => None,
         }
     }
@@ -207,6 +221,68 @@ mod tests {
         assert_eq!(
             status(RunnerError::NoImageForForge(Forge::GitHub)),
             StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+
+    #[test]
+    fn answers_a_runner_needing_a_token_as_unprocessable_naming_the_token() {
+        let needed = || RunnerError::TokenNeeded {
+            forge: Forge::GitHub,
+            address: swarm_domain::ForgeAddress::parse("https://github.com").unwrap(),
+        };
+
+        assert_eq!(status(needed()), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(ApiError::from(needed()).field(), Some("registration token"));
+    }
+
+    #[test]
+    fn answers_a_runner_that_cannot_be_replaced_as_unprocessable_naming_the_replacement() {
+        let no_account = || RunnerError::ReplacementNeedsAccount {
+            forge: Forge::GitHub,
+            address: swarm_domain::ForgeAddress::parse("https://github.com").unwrap(),
+        };
+
+        assert_eq!(status(no_account()), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            status(RunnerError::ReplacementNeedsOneJob),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(ApiError::from(no_account()).field(), Some("replacement"));
+        assert_eq!(
+            ApiError::from(RunnerError::ReplacementNeedsOneJob).field(),
+            Some("replacement")
+        );
+    }
+
+    #[test]
+    fn answers_a_forge_that_issued_no_token_as_a_bad_gateway_or_names_the_url_it_does_not_know() {
+        let refused = ForgeError::Refused {
+            reason: "bad credentials".to_owned(),
+            needs: "it needs the `repo` scope".to_owned(),
+        };
+        let unknown = || ForgeError::ScopeNotFound {
+            scope: RunnerScope::parse_url("https://github.com/otsobide/mindweaver").unwrap(),
+            reason: "there is no such repository".to_owned(),
+        };
+
+        assert_eq!(status(RunnerError::Forge(refused)), StatusCode::BAD_GATEWAY);
+        assert_eq!(
+            status(RunnerError::Forge(ForgeError::Unreachable(
+                "timed out".to_owned()
+            ))),
+            StatusCode::BAD_GATEWAY
+        );
+        assert_eq!(
+            status(RunnerError::Forge(ForgeError::Failed("500".to_owned()))),
+            StatusCode::BAD_GATEWAY
+        );
+        assert_eq!(
+            status(RunnerError::Forge(unknown())),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(
+            ApiError::from(RunnerError::Forge(unknown())).field(),
+            Some("URL")
         );
     }
 

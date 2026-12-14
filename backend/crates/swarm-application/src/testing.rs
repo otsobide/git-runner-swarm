@@ -7,14 +7,32 @@ use std::time::SystemTime;
 
 use async_trait::async_trait;
 use swarm_domain::{
-    Forge, ImageReference, JobName, LogLine, LogStream, LogTail, RegistrationToken, Runner,
-    RunnerDefinition, RunnerId, RunnerStatus,
+    Forge, ForgeAddress, ImageReference, JobName, LogLine, LogStream, LogTail, RegistrationToken,
+    Runner, RunnerDefinition, RunnerId, RunnerName, RunnerScope, RunnerStatus,
 };
 
 use crate::ports::{
-    EnvironmentVariable, LaunchSpec, RestartPolicy, RunnerActivity, RunnerImage, RunnerRuntime,
-    RuntimeError,
+    EnvironmentVariable, ForgeAccount, ForgeError, ForgeRunner, LaunchSpec, RestartPolicy,
+    RunnerActivity, RunnerImage, RunnerRuntime, RuntimeError,
 };
+
+/// A persistent runner of the scope at `url`, running, as a runtime would
+/// hold it.
+pub(crate) fn a_runner(url: &str, name: &str) -> Runner {
+    Runner::new(
+        RunnerDefinition::new(
+            RunnerId::generate(),
+            Forge::GitHub,
+            RunnerScope::parse_url(url).unwrap(),
+            RunnerName::new(name).unwrap(),
+            swarm_domain::RunnerLabels::default(),
+            swarm_domain::RunnerLifecycle::Persistent,
+        ),
+        ImageReference::new("github-official:latest").unwrap(),
+        RunnerStatus::Running,
+        SystemTime::UNIX_EPOCH,
+    )
+}
 
 /// A runner image that starts `<key>:latest` and passes the runner's name
 /// and token in its environment.
@@ -132,7 +150,8 @@ impl FakeRuntime {
         }
     }
 
-    /// A runtime that does not answer when asked whether it is there.
+    /// A runtime that does not answer when asked whether it is there, nor
+    /// for its runners.
     pub(crate) fn unreachable() -> Self {
         Self {
             unreachable: true,
@@ -155,6 +174,25 @@ impl FakeRuntime {
     /// The most logs that were being read at the same time.
     pub(crate) fn most_logs_read_at_once(&self) -> usize {
         self.most_logs_read_at_once.load(Ordering::SeqCst)
+    }
+
+    /// Holds `runner` as well, as if it had been launched.
+    pub(crate) fn hold(&self, runner: Runner) {
+        self.runners.lock().unwrap().push(runner);
+    }
+
+    /// Has a runner's container exit with `code`, as a runner does on its
+    /// own: done with its job, or failing.
+    pub(crate) fn exit(&self, id: RunnerId, code: i64) {
+        let mut runners = self.runners.lock().unwrap();
+        let runner = runners.iter_mut().find(|runner| runner.id() == id).unwrap();
+        *runner = Runner::new(
+            runner.definition().clone(),
+            runner.image().clone(),
+            RunnerStatus::Exited,
+            runner.created_at(),
+        )
+        .with_exit_code(code);
     }
 
     pub(crate) fn pulled(&self) -> Vec<ImageReference> {
@@ -247,6 +285,7 @@ impl RunnerRuntime for FakeRuntime {
     }
 
     async fn list(&self) -> Result<Vec<Runner>, RuntimeError> {
+        self.ping().await?;
         Ok(self.runners.lock().unwrap().clone())
     }
 
@@ -290,5 +329,123 @@ impl RunnerRuntime for FakeRuntime {
         let lines = logs.get(&id).map_or(&[][..], Vec::as_slice);
         let from = lines.len().saturating_sub(tail.lines() as usize);
         Ok(lines[from..].to_vec())
+    }
+}
+
+/// An account on GitHub, at `https://github.com`, that issues the tokens
+/// `FORGE-TOKEN-1`, `FORGE-TOKEN-2` and so on, and records what it was
+/// asked.
+pub(crate) struct FakeAccount {
+    address: ForgeAddress,
+    tokens_asked_for: Mutex<Vec<RunnerScope>>,
+    removed: Mutex<Vec<(RunnerScope, RunnerName)>>,
+    listed: Mutex<Vec<(RunnerScope, Vec<ForgeRunner>)>>,
+    listings_asked_for: Mutex<Vec<RunnerScope>>,
+    failing: Mutex<bool>,
+}
+
+impl Default for FakeAccount {
+    fn default() -> Self {
+        Self {
+            address: ForgeAddress::parse("https://github.com").unwrap(),
+            tokens_asked_for: Mutex::default(),
+            removed: Mutex::default(),
+            listed: Mutex::default(),
+            listings_asked_for: Mutex::default(),
+            failing: Mutex::default(),
+        }
+    }
+}
+
+impl FakeAccount {
+    /// From now on, the forge cannot be reached.
+    pub(crate) fn fail(&self) {
+        *self.failing.lock().unwrap() = true;
+    }
+
+    /// From now on, the forge can be reached again.
+    pub(crate) fn recover(&self) {
+        *self.failing.lock().unwrap() = false;
+    }
+
+    /// From now on, the forge lists `runners` for the scope at `url`, and
+    /// no others.
+    pub(crate) fn lists(&self, url: &str, runners: impl IntoIterator<Item = ForgeRunner>) {
+        let scope = RunnerScope::parse_url(url).unwrap();
+        let mut listed = self.listed.lock().unwrap();
+        listed.retain(|(listed, _)| !listed.same_as(&scope));
+        listed.push((scope, runners.into_iter().collect()));
+    }
+
+    /// The scopes whose runners the forge was asked for, in order.
+    pub(crate) fn listings_asked_for(&self) -> Vec<RunnerScope> {
+        self.listings_asked_for.lock().unwrap().clone()
+    }
+
+    /// The scopes a registration token was asked for, in order.
+    pub(crate) fn tokens_asked_for(&self) -> Vec<RunnerScope> {
+        self.tokens_asked_for.lock().unwrap().clone()
+    }
+
+    /// The runners the forge was told to forget, in order.
+    pub(crate) fn removed(&self) -> Vec<(RunnerScope, RunnerName)> {
+        self.removed.lock().unwrap().clone()
+    }
+
+    fn reached(&self) -> Result<(), ForgeError> {
+        if *self.failing.lock().unwrap() {
+            return Err(ForgeError::Unreachable("no route to host".to_owned()));
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl ForgeAccount for FakeAccount {
+    fn forge(&self) -> Forge {
+        Forge::GitHub
+    }
+
+    fn address(&self) -> &ForgeAddress {
+        &self.address
+    }
+
+    async fn registration_token(
+        &self,
+        scope: &RunnerScope,
+    ) -> Result<RegistrationToken, ForgeError> {
+        // Like a forge, it does not answer at once: whatever else is
+        // under way gets to run meanwhile.
+        tokio::task::yield_now().await;
+        self.reached()?;
+        let mut asked = self.tokens_asked_for.lock().unwrap();
+        asked.push(scope.clone());
+        Ok(RegistrationToken::new(format!("FORGE-TOKEN-{}", asked.len())).unwrap())
+    }
+
+    async fn runners(&self, scope: &RunnerScope) -> Result<Vec<ForgeRunner>, ForgeError> {
+        self.listings_asked_for.lock().unwrap().push(scope.clone());
+        self.reached()?;
+        Ok(self
+            .listed
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(listed, _)| listed.same_as(scope))
+            .map(|(_, runners)| runners.clone())
+            .unwrap_or_default())
+    }
+
+    async fn remove_runner(
+        &self,
+        scope: &RunnerScope,
+        name: &RunnerName,
+    ) -> Result<(), ForgeError> {
+        self.reached()?;
+        self.removed
+            .lock()
+            .unwrap()
+            .push((scope.clone(), name.clone()));
+        Ok(())
     }
 }

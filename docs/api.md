@@ -29,6 +29,7 @@ using the panel's address, as the examples here do, needs nothing more.
 | `GET /api/session`             | Whether a password is asked for, and was given.  | `200`            |
 | `POST /api/session`            | Logs in, and sets the session's cookie.          | `204`, no body   |
 | `DELETE /api/session`          | Logs out.                                        | `204`, no body   |
+| `GET /api/forges`              | Whether the panel has an account on GitHub.      | `200`            |
 
 ## Logging in
 
@@ -130,7 +131,9 @@ answered all the while.
   "registration_failed": false,
   "created_at": 1794219413,
   "busy": true,
-  "job": "train (3.12)"
+  "job": "train (3.12)",
+  "replace": false,
+  "github": {"status": "online", "busy": true}
 }
 ```
 
@@ -156,9 +159,27 @@ answered all the while.
 | `created_at` | number          | When it was created, in seconds since the Unix epoch.                                               |
 | `busy`       | boolean         | Whether it is running a job, as far as the panel can tell.                                          |
 | `job`        | string or null  | The name its workflow gives the job it is running; `null` when it runs none, or when its name cannot be told. |
+| `replace`    | boolean         | Whether it is replaced by a new runner once it has finished its job.                                |
+| `github`     | object or null  | What GitHub says of it; `null` when the panel has no account on GitHub, or could not ask it.        |
+
+`github` holds:
+
+| Field    | Type    | What it is                                                                                              |
+| -------- | ------- | ------------------------------------------------------------------------------------------------------- |
+| `status` | string  | `online` (connected to GitHub), `offline` (registered, not connected) or `unregistered` (not listed).   |
+| `busy`   | boolean | Whether GitHub has it running a job.                                                                    |
+
+A runner is `unregistered` before it has registered, when it could
+not, and once GitHub has removed it, as it removes a runner taking one
+job after that job. What GitHub says is at most 30 seconds old: the
+panel asks GitHub once for all the runners of a repository or an
+organization, and again when that long has passed, or sooner after it
+has changed one of them itself. A GitHub that cannot be asked fails no
+request: `github` is then `null`, and the panel's log says why.
 
 The status is Docker's, not GitHub's: `running` means the container
-runs, not that GitHub sees the runner online. An `exited` runner with
+runs, not that GitHub sees the runner online, which is what `github`
+says, on a panel with an account there. An `exited` runner with
 an `exit_code` other than `0` failed; the web panel shows it as
 *Failed*, or as *Could not register* when `registration_failed` says
 so: its token expired or is another repository's, or GitHub could not
@@ -236,7 +257,8 @@ empty one is ignored, and runners must match all that are given.
 
 A persistent runner found being restarted after it could not register
 is stopped before the list is answered, and listed as it then is:
-`exited`, with `registration_failed`.
+`exited`, with `registration_failed`. The panel stops such runners on
+its own as well, every ten seconds, whether or not anything lists them.
 
 Each `running` runner listed has the end of its log read for `busy`
 and `job`: its last 200 lines, and more (1000, then 5000) only when
@@ -279,7 +301,9 @@ curl 'http://localhost:8080/api/runners?owner=lumen-labs&label=gpu'
     "registration_failed": false,
     "created_at": 1794219413,
     "busy": true,
-    "job": "train (3.12)"
+    "job": "train (3.12)",
+    "replace": false,
+    "github": {"status": "online", "busy": true}
   }
 ]
 ```
@@ -295,7 +319,7 @@ with GitHub happens in the container, after that.
 | ----------- | -------- | ---------------------------------------------------------------------------------------------- |
 | `url`       | yes      | A repository's URL, or an organization's for a runner of all its repositories.                 |
 | `name`      | yes      | 1–64 letters, digits, `-`, `_` or `.`; unique, ignoring case, among the runners of that URL.   |
-| `token`     | yes      | The registration token GitHub shows for that repository or organization.                      |
+| `token`     | without an account | The registration token GitHub shows for that repository or organization. Left out or empty, the panel asks GitHub for one. |
 | `labels`    | no       | Extra labels: each 1–100 letters, digits, `-`, `_` or `.`. Empty ones are dropped.              |
 | `lifecycle` | no       | `persistent` (the default) or `ephemeral`.                                                     |
 | `cpus`      | no       | The most CPUs it may use: a number or a string, from `0.01` to `1024`, to a thousandth.        |
@@ -304,6 +328,21 @@ with GitHub happens in the container, after that.
 | `host_gpu`  | no       | `true` to give its jobs the host's GPUs (see [`GRS_RUNNER_GPUS`](configuration.md#grs_runner_gpus)); `false` by default. |
 | `image`     | no       | The `key` of an image from `GET /api/images`; the forge's default if left out or empty.        |
 | `forge`     | no       | `github` (the default).                                                                        |
+| `replace`   | no       | `true` to have a new runner replace it after each job; `false` by default. Only for an `ephemeral` runner, on a panel with an account on GitHub. |
+
+A panel given a GitHub token
+([`GRS_GITHUB_TOKEN`](configuration.md#grs_github_token)) has an
+account on GitHub, and asks it for a runner's token when none is
+given; `GET /api/forges` says whether it has one. Without an account, a
+runner without a token is refused with `422`, naming the
+`registration token`. A token given is used as it is, account or not.
+
+A runner created with `replace` is replaced once it has finished its
+job, exited with `0`: the panel creates another of the same definition,
+with a new `id` and a token it asks GitHub for, and removes the
+finished one. It looks for such runners every ten seconds, whether or
+not anything asks the API. A runner that failed, or could not register,
+is left as it is. Deleting the runner ends it.
 
 The URL may end in `/` or `.git`, so one copied from a repository's page
 or a clone command works as it is. Spaces around the name and the labels
@@ -346,9 +385,14 @@ cancel a job checks `busy` first, knowing it may have changed since.
 ## `DELETE /api/runners/{id}`
 
 Removes the runner's container, stopping it first if it runs, and
-answers `204 No Content`. GitHub keeps listing the runner, offline,
-until it drops it or it is removed under the repository's or
-organization's **Settings › Actions › Runners**.
+answers `204 No Content`.
+
+With an account on GitHub, the panel then has GitHub forget the runner.
+If GitHub cannot be told (out of reach, or its token refused), the
+runner is deleted all the same, and the panel's log says so. Without an
+account, GitHub keeps listing the runner, offline, until it drops it or
+it is removed under the repository's or organization's **Settings ›
+Actions › Runners**.
 
 Deleting a runner cancels the job it is running, as stopping it does,
 and no more asks first.
@@ -377,6 +421,16 @@ curl 'http://localhost:8080/api/runners/9cf4fc44-2ce1-4c75-a246-5c95f620ded3/log
 Lines written to both outputs within the same instant may come in
 either order: Docker logs each output on its own.
 
+## `GET /api/forges`
+
+The forges runners can be made for, and whether the panel has an
+account on each: whether a runner can be created without a token, and
+replaced after each job.
+
+```json
+[{"forge": "github", "account": true}]
+```
+
 ## Errors
 
 Every failure is answered with a status and a body saying why:
@@ -388,7 +442,8 @@ Every failure is answered with a status and a body saying why:
 `field` is there when a single value is to blame, named as the domain
 names it: `URL`, `owner` or `repository` (a part of the URL), `runner
 name`, `registration token`, `label`, `lifecycle`, `CPU limit`,
-`memory limit`, `image`, `forge`, `scope`, `status` or `lines`.
+`memory limit`, `image`, `forge`, `scope`, `status`, `lines` or
+`replacement`.
 
 | Status | When                                                                                        |
 | ------ | ------------------------------------------------------------------------------------------- |
@@ -397,9 +452,9 @@ name`, `registration token`, `label`, `lifecycle`, `CPU limit`,
 | `403`  | The request was sent to a name the panel is not served as, or by a page of another site.    |
 | `404`  | No runner has that id, or no endpoint has that path.                                        |
 | `409`  | Another runner already has that name for that URL.                                          |
-| `422`  | A value is invalid, or names an image that does not exist or serves another forge.         |
+| `422`  | A value is invalid, or names an image that does not exist or serves another forge; a token is needed and the panel has no account; a runner cannot be replaced; GitHub does not know the URL. |
 | `429`  | Too many wrong passwords were given lately; `Retry-After` says how many seconds until one is taken again. |
-| `502`  | Docker refused: the image could not be pulled, or the container not created or started.     |
+| `502`  | Docker refused: the image could not be pulled, or the container not created or started. Or GitHub issued no token: it refused the panel's, failed, or could not be reached. |
 | `503`  | Docker cannot be reached.                                                                   |
 
 Some answers, as the server gives them:
@@ -415,7 +470,11 @@ Some answers, as the server gives them:
 422  {"error": "invalid runner name: ` ` is not allowed; only letters, digits, `-`, `_` and `.` are", "field": "runner name"}
 422  {"error": "there is no runner image `gitea`", "field": "image"}
 422  {"error": "invalid status: `asleep` is not a runner status", "field": "status"}
+422  {"error": "a registration token is needed: the panel has no account on github at https://github.com to ask for one", "field": "registration token"}
+422  {"error": "only a runner that takes one job can be replaced after each: one that takes job after job is never done", "field": "replacement"}
+422  {"error": "https://github.com/lumen-labs/inference was not found with the panel's token: GitHub knows no such repository, or does not let the token see its runners; ...", "field": "URL"}
 429  {"error": "too many wrong passwords; none is taken for the next 42 seconds"}
+502  {"error": "the panel's token was refused: GitHub does not know it (\"Bad credentials\"), so the token in GRS_GITHUB_TOKEN is mistyped, has expired or was revoked; ..."}
 ```
 
 Paths under `/api` that name no endpoint are answered in JSON too

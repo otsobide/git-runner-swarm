@@ -146,7 +146,8 @@ the panel.
 ## Registration tokens
 
 A runner's registration token is given to the panel once, when the
-runner is created.
+runner is created, or asked of GitHub by the panel itself when it has
+an account there.
 
 - The panel does not store it: it passes it to the runner's container,
   and never answers it back through the API, nor writes it to its logs
@@ -162,8 +163,70 @@ Once registered, a runner authenticates with credentials GitHub gave it,
 kept in its container's filesystem (`.runner`, `.credentials`). Deleting
 the runner deletes them.
 
-The panel is never given a GitHub token of any kind, and so cannot act
-on GitHub on its own: not create tokens, not remove registrations.
+Unless it is given one, the panel has no GitHub token of any kind, and
+cannot act on GitHub on its own: not create tokens, not remove
+registrations.
+
+## The panel's GitHub token
+
+The panel can be given a personal access token of GitHub's
+([`GRS_GITHUB_TOKEN`](configuration.md#grs_github_token)), with which it
+asks GitHub for registration tokens, removes the runners it deletes,
+and reads what GitHub says of each. It is optional, and it is the one
+lasting secret the panel can hold: weigh what it costs before giving
+it.
+
+**What it can do is whatever GitHub lets the token do**, not only what
+the panel does with it. GitHub has no permission for runners alone on a
+repository, so the least a token needs is still a lot:
+
+| Runners of      | A fine-grained token needs                                                         | A classic token needs |
+| --------------- | ---------------------------------------------------------------------------------- | --------------------- |
+| a repository    | the repository permission **Administration**: read and write, on that repository   | the `repo` scope      |
+| an organization | the organization permission **Self-hosted runners**: read and write                | the `admin:org` scope |
+
+- **Prefer a fine-grained token**, limited to the repositories that have
+  runners, or to the organization. For an organization, its resource
+  owner must be the organization, whose owners may have to approve it.
+- A repository's **Administration** covers its settings, its
+  collaborators and deleting it, not only its runners. A classic
+  token's `repo` scope covers every repository its owner can reach,
+  code included, and `admin:org` every organization its owner
+  administers. Whoever gets the token gets that.
+- The account the token belongs to must itself be an administrator of
+  the repository, or an owner of the organization.
+- Give a fine-grained token an expiry, and replace it before then: once
+  it expires GitHub refuses it, so a runner given no token is not
+  created, finished runners are not replaced, and the panel says why,
+  in the form and in its log.
+
+**Whoever can reach the panel can use the token through it.** The panel
+has no login: anyone who reaches it can register runners with any
+repository or organization the token administers, and have GitHub
+forget the ones the panel manages, without a registration token of
+their own. A token makes keeping the panel private matter more.
+
+**Where it is kept.** In the panel's environment and its memory, and
+nowhere else: the panel writes it to no file, no label and no runner's
+container, never answers it through the API, and never writes it to its
+logs at any `RUST_LOG` level. But it is in the environment of the
+panel's own container, so anyone who can run `docker inspect` on the
+host can read it, as they can a runner's registration token: there it
+lasts as long as the token does, not an hour. Whoever can do that is
+root on the host already. Keep it out of `compose.yaml` if that file is
+shared (see [configuration.md](configuration.md#grs_github_token)).
+
+**Where it is sent.** To GitHub's API, at
+[`GRS_GITHUB_API`](configuration.md#grs_github_api), over HTTPS, the
+API's certificate checked against the image's certificate authorities,
+and nowhere else: the panel follows no redirect, and uses the token
+only for runners of the GitHub it is told the token is of
+([`GRS_GITHUB_URL`](configuration.md#grs_github_url)).
+
+**What the panel asks with it** is only what runners take: a
+registration token for a repository or an organization, the list of
+its runners, and the removal of one runner. It reads no code, and
+changes nothing else.
 
 ## What runners can do
 
@@ -215,4 +278,5 @@ with a public repository anyway:
 
 The panel's image is distroless: the server's binary, the web panel's
 files and the C runtime, with no shell or package manager for an
-intruder to use. It listens on one port, and talks only to Docker.
+intruder to use. It listens on one port, and talks only to Docker, and
+to GitHub's API when it is given a token for it.

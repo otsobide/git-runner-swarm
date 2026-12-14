@@ -1,6 +1,6 @@
 use crate::{
-    EngineAccess, Forge, GpuAccess, RunnerId, RunnerLabels, RunnerLifecycle, RunnerLimits,
-    RunnerName, RunnerScope,
+    EngineAccess, Forge, GpuAccess, Replacement, RunnerId, RunnerLabels, RunnerLifecycle,
+    RunnerLimits, RunnerName, RunnerScope,
 };
 
 /// What a runner is asked to be when it is created: everything about it
@@ -16,6 +16,7 @@ pub struct RunnerDefinition {
     limits: RunnerLimits,
     engine_access: EngineAccess,
     gpu_access: GpuAccess,
+    replacement: Replacement,
 }
 
 impl RunnerDefinition {
@@ -37,6 +38,7 @@ impl RunnerDefinition {
             limits: RunnerLimits::none(),
             engine_access: EngineAccess::Isolated,
             gpu_access: GpuAccess::None,
+            replacement: Replacement::Never,
         }
     }
 
@@ -59,6 +61,22 @@ impl RunnerDefinition {
     #[must_use]
     pub fn with_gpu_access(mut self, access: GpuAccess) -> Self {
         self.gpu_access = access;
+        self
+    }
+
+    /// The same runner, replaced as `replacement` says once it has
+    /// finished a job.
+    #[must_use]
+    pub fn with_replacement(mut self, replacement: Replacement) -> Self {
+        self.replacement = replacement;
+        self
+    }
+
+    /// Another runner of this definition, all of it but the id: what a
+    /// runner is replaced by.
+    #[must_use]
+    pub fn with_id(mut self, id: RunnerId) -> Self {
+        self.id = id;
         self
     }
 
@@ -99,6 +117,12 @@ impl RunnerDefinition {
     /// Whether its jobs may use its host's GPUs; never, unless asked.
     pub fn gpu_access(&self) -> GpuAccess {
         self.gpu_access
+    }
+
+    /// Whether it is replaced once it has finished a job; never, unless
+    /// asked.
+    pub fn replacement(&self) -> Replacement {
+        self.replacement
     }
 
     /// Whether `other` is another runner that would register under this
@@ -178,6 +202,41 @@ mod tests {
             runner.with_gpu_access(GpuAccess::Host).gpu_access(),
             GpuAccess::Host
         );
+    }
+
+    #[test]
+    fn is_not_replaced_unless_told_to() {
+        let runner = definition("https://github.com/otsobide/mindweaver", "builder");
+
+        assert_eq!(runner.replacement(), Replacement::Never);
+        assert_eq!(
+            runner
+                .with_replacement(Replacement::AfterEachJob)
+                .replacement(),
+            Replacement::AfterEachJob
+        );
+    }
+
+    #[test]
+    fn is_the_same_runner_under_another_id_but_for_the_id() {
+        let runner = definition("https://github.com/otsobide/mindweaver", "builder")
+            .with_gpu_access(GpuAccess::Host)
+            .with_replacement(Replacement::AfterEachJob);
+        let id = RunnerId::generate();
+
+        let another = runner.clone().with_id(id);
+
+        assert_eq!(another.id(), id);
+        assert_eq!(another.with_id(runner.id()), runner);
+    }
+
+    #[test]
+    fn conflicts_with_the_runner_it_is_replaced_by() {
+        let runner = definition("https://github.com/otsobide/mindweaver", "builder");
+
+        let another = runner.clone().with_id(RunnerId::generate());
+
+        assert!(runner.conflicts_with(&another));
     }
 
     #[test]

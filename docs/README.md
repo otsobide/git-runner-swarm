@@ -6,13 +6,14 @@ These pages go further.
 ## Using it
 
 - **[Usage](usage.md)**: running the panel; creating runners, field by
-  field; using them in workflows; reading statuses; filtering;
-  stopping, starting and deleting; troubleshooting.
+  field; giving the panel an account on GitHub; using runners in
+  workflows; reading statuses; filtering; stopping, starting and
+  deleting; troubleshooting.
 - **[Configuration](configuration.md)**: every setting, and recipes:
   pinning the runner image, a mirror, an image with more tools.
 - **[Security](security.md)**: what the panel can do, how to keep it
-  private, where tokens go, and what runners mean for public
-  repositories.
+  private, where tokens go, what a GitHub token given to the panel can
+  do, and what runners mean for public repositories.
 - **[API](api.md)**: the JSON API the panel is built on, for scripts.
 
 ## Working on it
@@ -25,4 +26,4 @@ These pages go further.
 - **[Testing](testing.md)**: the levels of tests, how to run each, the
   end-to-end tests' stand-in runner, and CI.
 - **[Extending](extending.md)**: adding a runner image, a forge (Gitea,
-  Forgejo) or an engine.
+  Forgejo), an engine, or an account on a forge.

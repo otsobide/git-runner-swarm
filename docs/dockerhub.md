@@ -55,6 +55,12 @@ the runner registers with GitHub as its container starts.
   one.
 - **Shows each runner's logs**, kept current, so a runner that fails
   says why.
+- **Asks GitHub itself, if given a token**, which it does not need: it
+  then gets each runner's registration token, removes deleted runners
+  from GitHub, shows what GitHub says of each, and replaces a runner
+  taking one job with a new one after each job. See
+  [an account on GitHub](https://github.com/otsobide/git-runner-swarm/blob/main/docs/usage.md#an-account-on-github),
+  and [what the token can do](https://github.com/otsobide/git-runner-swarm/blob/main/docs/security.md#the-panels-github-token).
 - **Limits** the CPU and memory each runner may use, and, only when
   asked, gives a runner's jobs the host's Docker to build images with,
   or the host's GPUs (AMD, Intel or NVIDIA) to render and compute on.
@@ -83,6 +89,8 @@ Environment variables, each optional:
 | `GRS_STOP_TIMEOUT`         | `30`                                    | Seconds a runner is given to stop cleanly before it is killed. |
 | `GRS_RUNNER_DOCKER_SOCKET` | `/var/run/docker.sock`                  | Docker's socket on the host, for runners given Docker.         |
 | `GRS_RUNNER_GPUS`          | `/dev/dri`                              | The GPUs runners given the host's get: device paths, `nvidia`. |
+| `GRS_GITHUB_TOKEN`         | none                                    | A personal access token of GitHub's, optional: the panel's account there. |
+| `GRS_GITHUB_API`           | `https://api.github.com`                | Where GitHub's API is: an Enterprise Server's, with `GRS_GITHUB_URL`. |
 | `GRS_LISTEN`               | `0.0.0.0:8080`                          | The address the panel listens on, in its container.            |
 | `GRS_ALLOWED_HOSTS`        | none                                    | The names the panel is reached by, besides `localhost` and IP addresses. |
 | `GRS_PASSWORD`             | none                                    | The password the panel asks for, 8 characters or more. Without one, it asks for none. |

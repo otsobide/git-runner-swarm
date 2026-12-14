@@ -1,4 +1,4 @@
-import type { LogLine, NewRunner, Runner, RunnerFilters, RunnerImage } from './runner'
+import type { ForgeAccount, LogLine, NewRunner, Runner, RunnerFilters, RunnerImage } from './runner'
 import type { Session } from './session'
 
 /**
@@ -21,6 +21,8 @@ export interface RunnersGateway {
   logIn(password: string): Promise<void>
   /** Logs this browser out. */
   logOut(): Promise<void>
+  /** The forges runners can be made for, and whether the panel has an account on each. */
+  listForges(): Promise<ForgeAccount[]>
 }
 
 /**

@@ -108,7 +108,8 @@ describe('useRunners', () => {
     await state.remove(runner)
     expect(state.shown.value).toEqual([])
 
-    expect(gateway.calls.filter((call) => !call.startsWith('list') && call !== 'images')).toEqual([
+    const loading = (call: string) => call.startsWith('list') || call === 'images' || call === 'forges'
+    expect(gateway.calls.filter((call) => !loading(call))).toEqual([
       `stop ${runner.id}`,
       `start ${runner.id}`,
       `delete ${runner.id}`,
@@ -193,6 +194,36 @@ describe('useRunners', () => {
     state.clearFilters()
 
     expect({ ...state.filters }).toEqual({ owner: '', repository: '', scope: '', status: '', label: '', q: '' })
+    scope.stop()
+  })
+
+
+  it('knows whether the panel has an account on GitHub', async () => {
+    const without = new FakeGateway()
+    const withAccount = new FakeGateway()
+    withAccount.account = true
+
+    const none = await loaded(without)
+    const one = await loaded(withAccount)
+
+    expect(none.state.account.value).toBe(false)
+    expect(one.state.account.value).toBe(true)
+    expect(withAccount.calls).toContain('forges')
+    none.scope.stop()
+    one.scope.stop()
+  })
+
+  it('takes the panel for one without an account when it cannot be asked, and says nothing of it', async () => {
+    const gateway = new FakeGateway()
+    gateway.account = true
+    gateway.listForges = async () => {
+      throw new GatewayError('there is no such endpoint', 404, null)
+    }
+
+    const { state, scope } = await loaded(gateway)
+
+    expect(state.account.value).toBe(false)
+    expect(state.loadError.value).toBeNull()
     scope.stop()
   })
 })

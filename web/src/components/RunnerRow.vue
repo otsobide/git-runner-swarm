@@ -5,6 +5,7 @@ import {
   canStart,
   canStop,
   createdAgo,
+  githubText,
   healthOf,
   isBusy,
   jobWarning,
@@ -19,6 +20,7 @@ const emit = defineEmits<{ start: [Runner]; stop: [Runner]; remove: [Runner]; lo
 
 const health = computed(() => healthOf(props.runner))
 const limits = computed(() => limitsText(props.runner))
+const github = computed(() => githubText(props.runner))
 /** Deleting asks once more, in the row itself, before it is done. */
 const confirming = ref(false)
 
@@ -73,6 +75,8 @@ const warning = computed(() => (confirming.value || stopping.value) && isBusy(pr
       <p v-if="limits !== null" class="limits soft">{{ limits }}</p>
       <p v-if="runner.host_docker" class="engine soft">Its jobs use this host’s Docker</p>
       <p v-if="runner.host_gpu" class="gpu soft">Its jobs use this host’s GPUs</p>
+      <p v-if="runner.replace" class="replace soft">Replaced by a new runner after each job</p>
+      <p v-if="github !== null" class="github soft">{{ github }}</p>
     </div>
 
     <ul class="labels" aria-label="Labels">

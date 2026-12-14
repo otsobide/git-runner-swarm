@@ -6,6 +6,8 @@ quick start, see the [README](../README.md); for the settings, see
 
 - [Running the panel](#running-the-panel)
 - [Creating a runner](#creating-a-runner)
+- [An account on GitHub](#an-account-on-github): no token to copy,
+  runners replaced after each job
 - [Using a runner in workflows](#using-a-runner-in-workflows)
 - [Reading the panel](#reading-the-panel)
 - [Finding runners](#finding-runners)
@@ -127,6 +129,9 @@ gh api -X POST repos/OWNER/REPOSITORY/actions/runners/registration-token --jq .t
 gh api -X POST orgs/ORGANIZATION/actions/runners/registration-token --jq .token
 ```
 
+On a panel with [an account on GitHub](#an-account-on-github), the
+field may be left empty: the panel asks GitHub for the token itself.
+
 **Name.** What GitHub lists the runner as: up to 64 letters, digits,
 `-`, `_` and `.`. Two runners of one repository or organization cannot
 share a name (ignoring case), since GitHub would let the second replace
@@ -146,7 +151,9 @@ the first: the panel refuses the second.
   there for the next job.
 - **One job** (ephemeral): the runner takes a single job and exits, so
   no job ever runs where another ran. GitHub removes the runner once its
-  job is done: to take another job, create a new runner.
+  job is done: to take another job, create a new runner, or, on a panel
+  with [an account on GitHub](#an-account-on-github), have the panel
+  replace it after each job.
 
 **Limits.** How much of the host the runner, its jobs included, may
 use. Left empty, it may use all of it.
@@ -194,6 +201,99 @@ seconds later. If it never does, see
 [Troubleshooting](#troubleshooting).
 
 The same is available to scripts through the [API](api.md#post-apirunners).
+
+## An account on GitHub
+
+The panel works without any credential of GitHub's: each runner is
+created from a registration token you copy from GitHub. Given a
+personal access token of yours, it has an account there, and does four
+things more. It is optional, and it is a lasting secret with real
+power: read [what it costs](security.md#the-panels-github-token) first.
+
+### Giving the panel its token
+
+1. On GitHub, under your **Settings › Developer settings › Personal
+   access tokens**, create a token:
+   - **fine-grained** (preferred): for a repository's runners, choose
+     the repositories and give it the repository permission
+     **Administration**, read and write; for an organization's runners,
+     choose the organization as its resource owner and give it the
+     organization permission **Self-hosted runners**, read and write;
+   - or **classic**: the `repo` scope for repositories' runners, the
+     `admin:org` scope for organizations'.
+
+   You must be an administrator of the repository, or an owner of the
+   organization.
+2. Give it to the panel as
+   [`GRS_GITHUB_TOKEN`](configuration.md#grs_github_token), and start
+   the panel again. Its log then says *the panel has an account on
+   GitHub*.
+
+For a GitHub Enterprise Server, also tell the panel where it is
+([`GRS_GITHUB_API`](configuration.md#grs_github_api) and
+[`GRS_GITHUB_URL`](configuration.md#grs_github_url)).
+
+### Creating a runner without a token
+
+The form's **Registration token** is then optional, and says so: left
+empty, the panel asks GitHub for a token for the repository or the
+organization in the URL, and registers the runner with it. A token
+given is used as it is, as before.
+
+### Runners replaced after each job
+
+For a runner taking **One job**, the form offers **Replace it with a
+new runner** after its job. Such a runner takes its job, GitHub removes
+it, and within about ten seconds the panel creates another like it
+(the same name, labels, limits and everything else, in a new container,
+with a new token) and removes the finished one. So there is always a
+runner waiting, and every job runs in a container no job has run in.
+Its row says *Replaced by a new runner after each job*.
+
+- **There is no pool to manage**: three runners replaced after each job
+  are three runners always there. Create as many as jobs should run at
+  once.
+- **It happens with the panel closed**: the panel's server does it, not
+  the page. It does not happen while the panel's container is down; a
+  panel started again replaces what finished meanwhile.
+- **Delete ends it**: a deleted runner is not replaced. **Stop** does
+  not: a runner stopped while it waits for its job exits as one that
+  finished it does, and is replaced like one.
+- **A runner that failed is not replaced**: one that exited with
+  anything but 0, or could not register, stays as it is, for you to
+  read its logs, rather than be replaced by another that would do the
+  same.
+- **It is replaced from the image the panel runs now**: after
+  `GRS_GITHUB_IMAGE` changes, each runner moves to the new image as it
+  is replaced.
+- If GitHub cannot be asked for the token, the finished runner stays,
+  shown as *Done with its job*; the panel tries again every ten
+  seconds, and says why in its log.
+
+### What GitHub says of each runner
+
+Each row says, beside what the runner's container does, what GitHub
+says of the runner:
+
+| The row says               | Which means                                                                                         |
+| -------------------------- | --------------------------------------------------------------------------------------------------- |
+| *Idle on GitHub*           | Connected to GitHub, waiting for a job.                                                             |
+| *Busy on GitHub*           | Running a job.                                                                                      |
+| *Offline on GitHub*        | Registered, but not connected: stopped, or unable to reach GitHub.                                  |
+| *Not registered on GitHub* | GitHub does not list it: it has not registered yet, could not, or took its one job and was removed. |
+
+It is at most half a minute old: the panel asks GitHub once for all the
+runners of a repository or an organization, and not again for 30
+seconds, unless it has just changed one of them itself. When GitHub
+cannot be asked, the rows say nothing of it, and the panel's log says
+why.
+
+### Deleting a runner
+
+**Delete** then removes the runner from GitHub too, once its container
+is gone. If GitHub cannot be told, the runner is deleted all the same;
+the panel's log says GitHub still lists it, and it can be removed
+[by hand](#stopping-starting-and-deleting).
 
 ## Using a runner in workflows
 
@@ -306,7 +406,9 @@ each rack's runners newest first.
 Each row is one runner: its lamp and status, what it serves (a
 repository, or *Every repository* of the owner, and *one job at a time*
 for an ephemeral runner), its labels, when it was created, and what can
-be done with it.
+be done with it. On a panel with [an account on
+GitHub](#an-account-on-github), it also says what GitHub says of the
+runner.
 
 | Lamp   | Status                              | What it means                                                                                     |
 | ------ | ----------------------------------- | ------------------------------------------------------------------------------------------------- |
@@ -323,7 +425,8 @@ be done with it.
 
 The status is the container's, not GitHub's: a runner can run in its
 container while GitHub shows it offline, for example while it is still
-registering, or when it cannot reach GitHub.
+registering, or when it cannot reach GitHub. A panel with an account on
+GitHub shows both, side by side: *Running*, and *Offline on GitHub*.
 
 Which job a runner is running is the runner's own word, and needs
 nothing of GitHub: the runner logs a line when it takes a job and
@@ -379,6 +482,8 @@ So **Stop** on a runner that is running a job asks first, in the row:
 shows it as cancelled or failed, and does not run it again unless it is
 re-run there. **Keep running** leaves the runner at its job. A runner
 that is running no job is stopped at once, as stopping it loses nothing.
+On a panel with an account on GitHub, a running runner GitHub says is
+busy is asked about too, though its logs no longer name the job.
 
 Deleting a runner cancels its job as stopping it does, so the question
 **Delete** asks of every runner (below) says the same of one that is
@@ -395,10 +500,11 @@ that could not register has none, so starting it tries to register it
 again, with the token it was created with.
 
 **Delete**, after a confirmation in the row, removes the runner's
-container (stopping it first) and everything in it. GitHub keeps
-listing the runner, offline, until it drops it on its own (a day for an
-ephemeral runner, two weeks for another), or until it is removed by
-hand:
+container (stopping it first) and everything in it. A panel with [an
+account on GitHub](#an-account-on-github) then removes the runner from
+GitHub as well. Without one, GitHub keeps listing the runner, offline,
+until it drops it on its own (a day for an ephemeral runner, two weeks
+for another), or until it is removed by hand:
 
 - in the repository's or organization's **Settings › Actions ›
   Runners**, from the runner's menu; or
@@ -415,7 +521,8 @@ A runner created again under the same name takes the offline one's
 place, so removing it first is not necessary.
 
 A runner's URL, name, labels, kind and limits cannot be changed: delete it and
-create it again, with a new token.
+create it again, with a new token. Nor can whether it is replaced after
+each job.
 
 ## Runners outlive the panel
 
@@ -500,6 +607,46 @@ image has it print its diagnostic log into its logs (lines starting
 The panel still knows it is at a job, and asks before stopping it; the
 job is on GitHub, under the repository's **Actions**.
 
+**Creating a runner fails with *the panel's token was refused*.** The
+panel asked GitHub for the runner's token with its own
+([`GRS_GITHUB_TOKEN`](configuration.md#grs_github_token)), and GitHub
+refused it. The message says which:
+
+- *GitHub does not know it*: the token is mistyped, has expired or was
+  revoked. Create another, set it, and start the panel again.
+- *GitHub does not let it manage the runners of …*: the token lacks the
+  permission for that repository or organization, which the message
+  names: the repository permission **Administration** (or the `repo`
+  scope) for a repository, the organization permission **Self-hosted
+  runners** (or `admin:org`) for an organization. A fine-grained token
+  must also include that repository, and an organization may have to
+  approve it.
+
+Meanwhile, a runner can still be created with a registration token of
+its own, as on a panel without an account.
+
+**Creating a runner fails with *was not found with the panel's
+token*.** GitHub answers the same for a repository or an organization
+that does not exist and for one the token may not see: check the URL,
+and that the token includes it. For a personal account's URL, GitHub
+has no runners: use a repository's.
+
+**Creating a runner fails with *a registration token is needed*.** The
+token was left empty on a panel with no account on GitHub, or with one
+on another GitHub than the URL's
+([`GRS_GITHUB_URL`](configuration.md#grs_github_url)). Give the runner
+a registration token.
+
+**The rows say nothing of GitHub, on a panel given a token.** GitHub
+could not be asked: the panel's log says why, once, as *the runners of
+this scope are shown without what their forge says of them*. A token
+that lacks permission for one repository leaves the runners of the
+others shown with what GitHub says.
+
+**A runner replaced after each job stays *Done with its job*.** The
+panel could not replace it, and its log says why: most often GitHub
+could not be asked for a token. It keeps trying every ten seconds.
+
 **Creating a runner fails with *already serves*.** Another runner in the
 panel has that name for that URL, ignoring case. Choose another name, or
 delete the other runner first.
@@ -564,6 +711,7 @@ a line for each wrong password.
    `docker rm -f $(docker ps -aq --filter label=git-runner-swarm.managed=true)`).
 2. Remove their registrations on GitHub, if you would rather not wait
    for GitHub to drop them ([see above](#stopping-starting-and-deleting)).
+   A panel with an account on GitHub has removed them already.
 3. Stop the panel and remove its image:
    `docker compose down --rmi all`.
 4. Optionally, remove the runner image: `docker rmi ghcr.io/actions/actions-runner:latest`.

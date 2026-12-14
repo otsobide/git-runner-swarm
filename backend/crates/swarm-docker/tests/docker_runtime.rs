@@ -19,8 +19,8 @@ use swarm_application::ports::{
 use swarm_docker::{DockerRuntime, EngineSocket, GpuDevices};
 use swarm_domain::{
     CpuLimit, EngineAccess, Forge, GpuAccess, ImageReference, LogLine, LogStream, LogTail,
-    MemoryLimit, Runner, RunnerDefinition, RunnerId, RunnerLabels, RunnerLifecycle, RunnerLimits,
-    RunnerName, RunnerScope, RunnerStatus,
+    MemoryLimit, Replacement, Runner, RunnerDefinition, RunnerId, RunnerLabels, RunnerLifecycle,
+    RunnerLimits, RunnerName, RunnerScope, RunnerStatus,
 };
 
 const IMAGE: &str = "busybox:1.37";
@@ -464,4 +464,46 @@ async fn says_when_the_engine_cannot_be_reached() {
     let error = runtime.list().await.unwrap_err();
 
     assert!(matches!(error, RuntimeError::Unreachable(_)), "{error:?}");
+}
+
+#[tokio::test]
+#[ignore = "needs a Docker engine; run with --include-ignored"]
+async fn keeps_with_its_container_that_a_runner_is_replaced_after_each_job() {
+    let runtime = runtime();
+    let definition = RunnerDefinition::new(
+        RunnerId::generate(),
+        Forge::GitHub,
+        RunnerScope::parse_url("https://github.com/otsobide/mindweaver").unwrap(),
+        RunnerName::new("replaced-after-each-job").unwrap(),
+        RunnerLabels::default(),
+        RunnerLifecycle::Ephemeral,
+    )
+    .with_replacement(Replacement::AfterEachJob);
+    let _removed = Removed(definition.id());
+    runtime
+        .ensure_image(&ImageReference::new(IMAGE).unwrap())
+        .await
+        .unwrap();
+
+    let launched = runtime.launch(&definition, &sleeping()).await.unwrap();
+    let found = runtime.find(definition.id()).await.unwrap().unwrap();
+    let label = Command::new("docker")
+        .args([
+            "inspect",
+            "--format",
+            r#"{{index .Config.Labels "git-runner-swarm.replace"}}"#,
+            &format!("git-runner-swarm-{}", definition.id()),
+        ])
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        launched.definition().replacement(),
+        Replacement::AfterEachJob
+    );
+    assert_eq!(found.definition(), &definition);
+    assert_eq!(
+        String::from_utf8_lossy(&label.stdout).trim(),
+        "after-each-job"
+    );
 }

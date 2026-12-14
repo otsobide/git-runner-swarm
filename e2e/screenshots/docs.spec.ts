@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { expect, type Page, test } from '@playwright/test'
 
 import { here } from '../support'
-import { sampleImages, sampleLog, sampleRunners } from './sample'
+import { sampleForges, sampleImages, sampleLog, sampleRunners } from './sample'
 
 const folder = join(here, '..', 'docs', 'images')
 
@@ -30,6 +30,10 @@ async function showSamples(page: Page): Promise<void> {
   await page.route(
     (url) => url.pathname === '/api/session',
     (route) => route.fulfill({ json: { login: false, authenticated: true } }),
+  )
+  await page.route(
+    (url) => url.pathname === '/api/forges',
+    (route) => route.fulfill({ json: sampleForges }),
   )
 }
 

@@ -15,6 +15,9 @@ with the repository's `compose.yaml`.
 | `GRS_RUNNER_DOCKER_SOCKET` | `/var/run/docker.sock`          | Where Docker's socket is on the host, for runners given Docker.  |
 | `GRS_RUNNER_GPUS`  | `/dev/dri`                              | The GPUs runners given the host's are given.                     |
 | `GRS_PASSWORD`     | none                                    | The password the panel asks for. Without one, it asks for none.  |
+| `GRS_GITHUB_TOKEN` | none                                    | A personal access token of GitHub's: the panel's account there.  |
+| `GRS_GITHUB_API`   | `https://api.github.com`                | Where GitHub's API is: where the token is sent.                  |
+| `GRS_GITHUB_URL`   | `https://github.com`                    | Where the GitHub the token is of is: the runners it is used for. |
 | `DOCKER_HOST`      | the local socket                        | Where Docker is, as for the Docker CLI.                          |
 | `RUST_LOG`         | `info`                                  | How much the panel logs.                                         |
 
@@ -262,6 +265,92 @@ HTTP: what it protects, and why the panel still belongs on localhost or
 behind a proxy that serves HTTPS, is in
 [security.md](security.md#the-password).
 
+## `GRS_GITHUB_TOKEN`
+
+A personal access token of GitHub's, classic or fine-grained: the
+panel's account on GitHub. None unless set, and the panel needs none:
+without it, each runner is created from a registration token you copy
+from GitHub, and the panel asks GitHub nothing.
+
+With it, the panel:
+
+- **asks GitHub for registration tokens**, so a runner is created
+  without one;
+- **removes a runner from GitHub** when it is deleted, rather than leave
+  it listed there, offline;
+- **shows what GitHub says of each runner**: idle, busy, offline, or
+  not registered;
+- **can replace a runner taking one job** with a new one after each job.
+
+What the token must be allowed, and what holding it costs, is in
+[security.md](security.md#the-panels-github-token); how each of the
+four is used, in [usage.md](usage.md#an-account-on-github).
+
+The token is a secret, so it is better kept out of `compose.yaml`. In a
+file of its own, which only you can read (`chmod 600 github.env`):
+
+```
+# github.env
+GRS_GITHUB_TOKEN=github_pat_…
+```
+
+```yaml
+# compose.override.yaml
+services:
+  panel:
+    env_file: github.env
+```
+
+Then `docker compose up -d` again: the panel says at start that it has
+an account on GitHub. It does not ask GitHub anything until it needs
+to, so a token GitHub refuses shows when a runner is first created or
+listed, in the form or in the panel's log (see
+[usage.md](usage.md#troubleshooting)).
+
+A token set to something no token is (with a space in it, for one)
+stops the panel at start, as any setting does, without repeating it.
+
+## `GRS_GITHUB_API`
+
+Where GitHub's API is. `https://api.github.com` unless set, which is
+GitHub's own. It is the one place the panel's token is ever sent.
+
+For a **GitHub Enterprise Server**, its API's address, and where the
+server itself is, in [`GRS_GITHUB_URL`](#grs_github_url):
+
+```yaml
+GRS_GITHUB_API: https://github.example.com/api/v3
+GRS_GITHUB_URL: https://github.example.com
+```
+
+The panel knows the API by the certificate authorities the image comes
+with. For a server whose certificate is signed by an authority of your
+own, mount that authority's certificate into the panel and name it in
+`SSL_CERT_FILE`, which then replaces the image's:
+
+```yaml
+    volumes:
+      - ./our-ca.pem:/etc/ssl/our-ca.pem:ro
+    environment:
+      SSL_CERT_FILE: /etc/ssl/our-ca.pem
+```
+
+An address that is not an `https` one is taken, for tests, but the
+token is then sent unencrypted, and the panel warns of it at start.
+
+Without a token, the variable changes nothing.
+
+## `GRS_GITHUB_URL`
+
+Where the GitHub the token is of is, as the URLs of its runners have
+it. `https://github.com` unless set.
+
+The panel uses its token only for runners whose URL starts with this
+address. A runner of another GitHub (one of `github.com` on a panel
+whose token is an Enterprise Server's, or the other way round) is
+created with a registration token you give it, as on a panel without an
+account, and is never named to the token's GitHub.
+
 ## `DOCKER_HOST`
 
 Where the Docker engine is, read as the Docker CLI reads it: unset, the
@@ -291,3 +380,8 @@ reads it:
 Whatever `RUST_LOG` says, the Docker client (`bollard`) never logs below
 `info`: from `debug` on it would log what it sends Docker, and a
 runner's container is created with its registration token.
+
+The panel's GitHub token, and the registration tokens GitHub issues it,
+are not logged at any level either. From `debug` on, the panel logs
+each request it makes of GitHub: its method, its path and the status
+GitHub answered with.

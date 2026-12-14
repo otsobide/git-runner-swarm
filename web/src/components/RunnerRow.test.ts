@@ -202,4 +202,22 @@ describe('RunnerRow', () => {
     const enabled = wrapper.findAll('button').filter((button) => button.attributes('disabled') === undefined)
     expect(enabled.map((button) => button.text())).toEqual(['Logs'])
   })
+
+
+  it('says what GitHub says of the runner, when the panel knows', () => {
+    const said = (github: Runner['github']) => row(aRunner({ github })).find('.github')
+
+    expect(said({ status: 'online', busy: false }).text()).toBe('Idle on GitHub')
+    expect(said({ status: 'online', busy: true }).text()).toBe('Busy on GitHub')
+    expect(said({ status: 'offline', busy: false }).text()).toBe('Offline on GitHub')
+    expect(said({ status: 'unregistered', busy: false }).text()).toBe('Not registered on GitHub')
+    expect(said(null).exists()).toBe(false)
+  })
+
+  it('says when a runner is replaced after each job', () => {
+    const replaced = row(aRunner({ lifecycle: 'ephemeral', replace: true }))
+
+    expect(replaced.find('.replace').text()).toBe('Replaced by a new runner after each job')
+    expect(row(aRunner({ lifecycle: 'ephemeral' })).find('.replace').exists()).toBe(false)
+  })
 })

@@ -1,5 +1,13 @@
 import { GatewayError, type RunnersGateway } from '../core/gateway'
-import { LOG_LINES, type LogLine, type NewRunner, type Runner, type RunnerFilters, type RunnerImage } from '../core/runner'
+import {
+  type ForgeAccount,
+  LOG_LINES,
+  type LogLine,
+  type NewRunner,
+  type Runner,
+  type RunnerFilters,
+  type RunnerImage,
+} from '../core/runner'
 import type { Session } from '../core/session'
 
 /** A runner as the API would answer it, with whatever differs given. */
@@ -25,6 +33,8 @@ export function aRunner(overrides: Partial<Runner> = {}): Runner {
     created_at: Math.floor(Date.now() / 1000),
     busy: false,
     job: null,
+    replace: false,
+    github: null,
     ...overrides,
   }
 }
@@ -56,6 +66,8 @@ export class FakeGateway implements RunnersGateway {
   password: string | null = null
   /** Whether this browser is logged in. Set back to false, its session has ended on the server. */
   loggedIn = false
+  /** Whether the panel has an account on GitHub: none, unless a test gives it one. */
+  account = false
 
   constructor(runners: Runner[] = []) {
     this.runners = runners
@@ -92,6 +104,7 @@ export class FakeGateway implements RunnersGateway {
       memory: newRunner.memory ?? null,
       host_docker: newRunner.host_docker ?? false,
       host_gpu: newRunner.host_gpu ?? false,
+      replace: newRunner.replace ?? false,
     })
     this.runners = [runner, ...this.runners]
     return copy(runner)
@@ -117,6 +130,12 @@ export class FakeGateway implements RunnersGateway {
     if (!this.runners.some((runner) => runner.id === id)) throw new GatewayError(`there is no runner ${id}`, 404, null)
     return (this.logs[id] ?? []).slice(-lines).map((line) => ({ ...line }))
   }
+
+  async listForges(): Promise<ForgeAccount[]> {
+    this.record('forges')
+    return [{ forge: 'github', account: this.account }]
+  }
+
 
   async session(): Promise<Session> {
     this.record('session', 'open')

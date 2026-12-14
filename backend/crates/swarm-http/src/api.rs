@@ -8,10 +8,11 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{Value, json};
 use swarm_application::RunnerService;
-use swarm_domain::RunnerId;
+use swarm_domain::{Forge, Runner, RunnerId};
 
 use crate::dto::{
-    CreateRunnerRequest, ImageResponse, ListQuery, LogsQuery, LogsResponse, RunnerResponse,
+    CreateRunnerRequest, ForgeResponse, ImageResponse, ListQuery, LogsQuery, LogsResponse,
+    RunnerResponse,
 };
 use crate::error::ApiError;
 
@@ -29,6 +30,11 @@ type Service = State<Arc<RunnerService>>;
 /// - `POST /runners/{id}/start`, `POST /runners/{id}/stop`.
 /// - `GET /runners/{id}/logs`: the latest lines it logged, as many as the
 ///   query parameter `lines` says, 200 unless it is given.
+/// - `GET /forges`: the forges runners can be made for, and whether the
+///   panel has an account on each.
+///
+/// Every runner answered carries what its forge says of it, when the
+/// panel has an account there.
 pub fn api(service: Arc<RunnerService>) -> Router {
     Router::new()
         .route("/health", get(health))
@@ -38,6 +44,7 @@ pub fn api(service: Arc<RunnerService>) -> Router {
         .route("/runners/{id}/start", post(start))
         .route("/runners/{id}/stop", post(stop))
         .route("/runners/{id}/logs", get(logs))
+        .route("/forges", get(forges))
         .fallback(no_such_endpoint)
         .with_state(service)
 }
@@ -59,7 +66,15 @@ async fn list(
 ) -> Result<Json<Vec<RunnerResponse>>, ApiError> {
     let Query(query) = query.map_err(|rejection| ApiError::Malformed(rejection.body_text()))?;
     let runners = service.list(&query.into_filter()?).await?;
-    Ok(Json(runners.iter().map(RunnerResponse::from).collect()))
+    let views = service.forge_views(&runners).await;
+    Ok(Json(
+        runners
+            .iter()
+            .map(|runner| {
+                RunnerResponse::from(runner).seen_by_its_forge(views.get(&runner.id()).copied())
+            })
+            .collect(),
+    ))
 }
 
 async fn create(
@@ -72,7 +87,7 @@ async fn create(
     Ok((
         StatusCode::CREATED,
         [(header::LOCATION, location)],
-        Json(RunnerResponse::from(&runner)),
+        Json(answered(&service, &runner).await),
     ))
 }
 
@@ -81,7 +96,7 @@ async fn show(
     Path(id): Path<String>,
 ) -> Result<Json<RunnerResponse>, ApiError> {
     let runner = service.get(runner_id(&id)?).await?;
-    Ok(Json(RunnerResponse::from(&runner)))
+    Ok(Json(answered(&service, &runner).await))
 }
 
 async fn start(
@@ -89,7 +104,7 @@ async fn start(
     Path(id): Path<String>,
 ) -> Result<Json<RunnerResponse>, ApiError> {
     let runner = service.start(runner_id(&id)?).await?;
-    Ok(Json(RunnerResponse::from(&runner)))
+    Ok(Json(answered(&service, &runner).await))
 }
 
 async fn stop(
@@ -97,7 +112,7 @@ async fn stop(
     Path(id): Path<String>,
 ) -> Result<Json<RunnerResponse>, ApiError> {
     let runner = service.stop(runner_id(&id)?).await?;
-    Ok(Json(RunnerResponse::from(&runner)))
+    Ok(Json(answered(&service, &runner).await))
 }
 
 async fn delete(State(service): Service, Path(id): Path<String>) -> Result<StatusCode, ApiError> {
@@ -113,6 +128,24 @@ async fn logs(
     let Query(query) = query.map_err(|rejection| ApiError::Malformed(rejection.body_text()))?;
     let lines = service.logs(runner_id(&id)?, query.into_tail()?).await?;
     Ok(Json(LogsResponse::from(lines.as_slice())))
+}
+
+async fn forges(State(service): Service) -> Json<Vec<ForgeResponse>> {
+    Json(
+        Forge::ALL
+            .into_iter()
+            .map(|forge| ForgeResponse {
+                forge: forge.as_str(),
+                account: service.has_account(forge),
+            })
+            .collect(),
+    )
+}
+
+/// A runner as it is answered: as its runtime has it, with what its forge
+/// says of it.
+async fn answered(service: &RunnerService, runner: &Runner) -> RunnerResponse {
+    RunnerResponse::from(runner).seen_by_its_forge(service.forge_view(runner).await)
 }
 
 async fn no_such_endpoint() -> ApiError {

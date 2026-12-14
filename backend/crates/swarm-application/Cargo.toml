@@ -12,6 +12,7 @@ swarm-domain.workspace = true
 async-trait.workspace = true
 futures-util.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 # For the integration tests alone: adapters of the application's own

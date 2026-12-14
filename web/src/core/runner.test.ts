@@ -5,6 +5,7 @@ import {
   canStop,
   cpusText,
   createdAgo,
+  githubText,
   groupByOwner,
   healthOf,
   isBusy,
@@ -44,6 +45,8 @@ function runner(overrides: Partial<Runner> = {}): Runner {
     created_at: 1_700_000_000,
     busy: false,
     job: null,
+    replace: false,
+    github: null,
     ...overrides,
   }
 }
@@ -113,6 +116,14 @@ describe('isBusy', () => {
     expect(isBusy(runner({ busy: true }))).toBe(true)
     expect(isBusy(runner())).toBe(false)
     expect(isBusy(runner({ status: 'exited', exit_code: 0 }))).toBe(false)
+  })
+
+  it('takes a running runner GitHub has at a job for busy, though its log does not say so', () => {
+    const atWorkOnGitHub = { status: 'online' as const, busy: true }
+
+    expect(isBusy(runner({ github: atWorkOnGitHub }))).toBe(true)
+    expect(isBusy(runner({ github: { status: 'online', busy: false } }))).toBe(false)
+    expect(isBusy(runner({ status: 'exited', exit_code: 0, github: atWorkOnGitHub }))).toBe(false)
   })
 })
 
@@ -245,5 +256,18 @@ describe('what a runner may use of its host', () => {
     expect(limitsText(runner({ cpus: '0.5' }))).toBe('Up to 0.5 CPUs')
     expect(limitsText(runner({ memory: '512m' }))).toBe('Up to 512 MiB of memory')
     expect(limitsText(runner())).toBeNull()
+  })
+})
+
+describe('githubText', () => {
+  it('says what GitHub says of a runner, in words', () => {
+    expect(githubText(runner({ github: { status: 'online', busy: false } }))).toBe('Idle on GitHub')
+    expect(githubText(runner({ github: { status: 'online', busy: true } }))).toBe('Busy on GitHub')
+    expect(githubText(runner({ github: { status: 'offline', busy: false } }))).toBe('Offline on GitHub')
+    expect(githubText(runner({ github: { status: 'unregistered', busy: false } }))).toBe('Not registered on GitHub')
+  })
+
+  it('says nothing when the panel does not know what GitHub says', () => {
+    expect(githubText(runner({ github: null }))).toBeNull()
   })
 })

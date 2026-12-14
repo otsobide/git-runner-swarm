@@ -18,9 +18,12 @@ RUN npm run build
 FROM --platform=$BUILDPLATFORM rust:1.98-trixie AS backend
 ARG TARGETARCH
 WORKDIR /backend
-# The Rust target of the platform the image is for, and the linker for
-# it: the system's own when that is the platform building, a cross one
-# otherwise. No dependency compiles C, so a linker is all it takes.
+# The Rust target of the platform the image is for, and the C compiler
+# for it, which is its linker too: the system's own when that is the
+# platform building, a cross one otherwise. One dependency is C and
+# assembly rather than Rust, the cryptography under TLS (aws-lc, for
+# GitHub's API), and Cargo builds it with that compiler, which is all it
+# takes: no CMake, no assembler of its own.
 RUN case "$TARGETARCH" in \
       amd64) echo x86_64 > /target-arch ;; \
       arm64) echo aarch64 > /target-arch ;; \

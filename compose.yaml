@@ -35,3 +35,11 @@ services:
       # 8 characters at least, a $ in it written $$. Without one, it asks
       # for none:
       # GRS_PASSWORD: "a long password of your own"
+      # A personal access token of GitHub's, which the panel does not
+      # need. With one it asks GitHub for each runner's token, removes
+      # deleted runners from GitHub, shows what GitHub says of each, and
+      # can replace a runner after each job. It is a secret that lasts:
+      # see docs/security.md for what it must be allowed and what it
+      # costs, and keep it in a file of its own (env_file) rather than
+      # here:
+      # GRS_GITHUB_TOKEN: github_pat_...

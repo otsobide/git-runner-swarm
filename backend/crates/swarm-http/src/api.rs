@@ -34,6 +34,7 @@ type Service = State<Arc<RunnerService>>;
 ///   events: the latest lines, as `lines` says, or those after where the
 ///   client got to (`after`, or the header `Last-Event-ID`), then each
 ///   line as it is logged.
+/// - `GET /runners/{id}/logs/download`: its whole log, as a file.
 pub fn api(service: Arc<RunnerService>) -> Router {
     Router::new()
         .route("/health", get(health))
@@ -44,6 +45,7 @@ pub fn api(service: Arc<RunnerService>) -> Router {
         .route("/runners/{id}/stop", post(stop))
         .route("/runners/{id}/logs", get(logs))
         .route("/runners/{id}/logs/stream", get(log_streams::follow))
+        .route("/runners/{id}/logs/download", get(log_streams::download))
         .fallback(no_such_endpoint)
         .with_state(service)
 }

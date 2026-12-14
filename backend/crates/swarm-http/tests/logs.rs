@@ -1,6 +1,6 @@
 //! A runner's log through the router: followed as server-sent events,
-//! read as they arrive, with a runtime whose runner logs what a test has
-//! it log, when the test has it log it.
+//! read as they arrive, and downloaded whole, with a runtime whose runner
+//! logs what a test has it log, when the test has it log it.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -462,4 +462,80 @@ async fn ends_the_log_it_follows_when_the_server_is_asked_to_stop_without_saying
     assert!(!read.contains("event: end"), "{read}");
     // The runner, for its part, runs on.
     assert!(panel.live.is_some());
+}
+
+#[tokio::test]
+async fn downloads_a_runners_whole_log_each_line_after_its_time() {
+    let mut logged = three_lines();
+    logged.push(line(None, "Error grabbing logs"));
+    let panel = panel(logged).await;
+
+    let mut answer = open(
+        &panel.router,
+        &format!("/api/runners/{}/logs/download", panel.id),
+        &[],
+    )
+    .await;
+    let read = answer.rest().await.to_owned();
+
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(
+        answer.headers[header::CONTENT_TYPE],
+        "text/plain; charset=utf-8"
+    );
+    assert_eq!(
+        answer.headers[header::CONTENT_DISPOSITION],
+        "attachment; filename=\"builder.log\""
+    );
+    assert_eq!(
+        read,
+        "2026-11-10T07:07:20.100000000Z Connected to GitHub\n\
+         2026-11-10T07:07:21.200000000Z Listening for Jobs\n\
+         2026-11-10T07:07:22.300000000Z Running job: build\n\
+         Error grabbing logs\n"
+    );
+    assert_eq!(*panel.runtime.reads.lock().unwrap(), [LogRead::default()]);
+}
+
+#[tokio::test]
+async fn sends_a_long_log_as_it_reads_it() {
+    let logged = (0..20_000)
+        .map(|number| line(Some("2026-11-10T07:07:20Z"), &format!("line {number}")))
+        .collect();
+    let panel = panel(logged).await;
+
+    let mut answer = open(
+        &panel.router,
+        &format!("/api/runners/{}/logs/download", panel.id),
+        &[],
+    )
+    .await;
+    let mut chunks = 0;
+    while let Some(chunk) = answer.body.next().await {
+        answer
+            .read
+            .push_str(std::str::from_utf8(&chunk.unwrap()).unwrap());
+        chunks += 1;
+    }
+
+    assert_eq!(answer.headers.get(header::CONTENT_LENGTH), None);
+    assert!(chunks > 1, "it came at once");
+    assert_eq!(answer.read.lines().count(), 20_000);
+    assert!(answer.read.ends_with(" line 19999\n"));
+}
+
+#[tokio::test]
+async fn refuses_to_download_the_log_of_no_runner() {
+    let panel = panel(three_lines()).await;
+
+    let mut answer = open(
+        &panel.router,
+        "/api/runners/67e55044-10b1-426f-9247-bb680e5fe0c8/logs/download",
+        &[],
+    )
+    .await;
+    let read = answer.rest().await.to_owned();
+
+    assert_eq!(answer.status, StatusCode::NOT_FOUND);
+    assert!(read.contains("there is no runner"), "{read}");
 }

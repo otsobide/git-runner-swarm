@@ -1,18 +1,19 @@
-//! A runner's log as it is logged: an answer that is not one JSON
-//! document, but goes on for as long as the log does.
+//! A runner's log as it is logged, and whole: answers that are not one
+//! JSON document, but go on for as long as the log does.
 
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Extension;
+use axum::body::{Body, Bytes};
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, HeaderName, HeaderValue};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use futures_util::stream::{self, Stream, StreamExt};
-use swarm_application::{FollowedLine, FollowedLines, RunnerService};
+use swarm_application::{FollowedLine, FollowedLines, RunnerError, RunnerService};
 use swarm_domain::LogCursor;
 
 use crate::Shutdown;
@@ -28,6 +29,10 @@ const KEEP_ALIVE: Duration = Duration::from_secs(15);
 /// How long a client whose connection dropped waits before it follows
 /// again, as the browser's `EventSource` is told.
 const RETRY: Duration = Duration::from_secs(2);
+
+/// How many lines of a whole log are sent at most at once: those read
+/// meanwhile, rather than a write for every line.
+const DOWNLOAD_BATCH: usize = 512;
 
 /// A runner's log, followed, as server-sent events (see
 /// [`events`]). Where the client got to, it says in the `after` query
@@ -116,4 +121,46 @@ fn line_event(line: &FollowedLine) -> Event {
     let data = serde_json::to_string(&LogLineResponse::from(&line.line))
         .expect("a log line is written as JSON");
     event.data(data)
+}
+
+/// A runner's whole log, as a file to download, `<runner name>.log`:
+/// every line its runtime keeps, oldest first, each after the time it was
+/// logged and a space, as `docker logs --timestamps` writes them. It is
+/// sent as it is read, so a long log is never held whole; a failure to
+/// read it further cuts the answer short, for the download to fail rather
+/// than look whole.
+pub(crate) async fn download(
+    State(service): State<Arc<RunnerService>>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let id = runner_id(&id)?;
+    let runner = service.get(id).await?;
+    let lines = service.whole_log(id).await?;
+    let text = lines.ready_chunks(DOWNLOAD_BATCH).map(|lines| {
+        let mut text = String::new();
+        for line in lines {
+            let line = line.inspect_err(|error| {
+                tracing::warn!("stopped sending a runner's log: {error}");
+            })?;
+            if let Some(time) = line.time() {
+                text.push_str(&time.to_string());
+                text.push(' ');
+            }
+            text.push_str(line.text());
+            text.push('\n');
+        }
+        Ok::<_, RunnerError>(Bytes::from(text))
+    });
+    let disposition = format!(
+        "attachment; filename=\"{}.log\"",
+        runner.definition().name()
+    );
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8".to_owned()),
+            (header::CONTENT_DISPOSITION, disposition),
+        ],
+        Body::from_stream(text),
+    )
+        .into_response())
 }

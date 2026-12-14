@@ -23,8 +23,8 @@ describe('useRunnerLogs', () => {
   it('reads the runner’s latest lines', async () => {
     const gateway = new FakeGateway([runner])
     gateway.logs[runner.id] = [
-      { stream: 'stdout', text: '√ Connected to GitHub' },
-      { stream: 'stdout', text: 'Listening for Jobs' },
+      { stream: 'stdout', text: '√ Connected to GitHub', time: null },
+      { stream: 'stdout', text: 'Listening for Jobs', time: null },
     ]
 
     const { logs, scope } = await opened(gateway)
@@ -38,7 +38,7 @@ describe('useRunnerLogs', () => {
     const gateway = new FakeGateway([runner])
     const { logs, scope } = await opened(gateway)
 
-    gateway.logs[runner.id] = [{ stream: 'stdout', text: 'Running job: build' }]
+    gateway.logs[runner.id] = [{ stream: 'stdout', text: 'Running job: build', time: null }]
     await vi.advanceTimersByTimeAsync(1_000)
     expect(logs.lines.value.map((line) => line.text)).toEqual(['Running job: build'])
 

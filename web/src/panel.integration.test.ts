@@ -186,7 +186,7 @@ describe('the panel', () => {
   it('opens a runner’s logs from its row, and hands focus back when they close', async () => {
     const gateway = fleet()
     const builder = gateway.runners.find((runner) => runner.name === 'builder')!
-    gateway.logs[builder.id] = [{ stream: 'stdout', text: 'Listening for Jobs' }]
+    gateway.logs[builder.id] = [{ stream: 'stdout', text: 'Listening for Jobs', time: null }]
     const wrapper = await open(gateway)
 
     await clickButton(wrapper, 'Logs', rowOf(wrapper, 'builder'))

@@ -84,7 +84,7 @@ describe('httpGateway', () => {
   })
 
   it('reads a runner’s latest log lines, as many as the panel shows unless told', async () => {
-    const lines = [{ stream: 'stdout', text: 'Listening for Jobs' }]
+    const lines = [{ stream: 'stdout', text: 'Listening for Jobs', time: null }]
     const { gateway: api, calls } = gateway(() => json({ lines }))
 
     expect(await api.runnerLogs('a/b')).toEqual(lines)

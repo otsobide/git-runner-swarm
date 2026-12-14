@@ -20,8 +20,8 @@ describe('RunnerLogs', () => {
   it('shows the runner’s latest lines, oldest first, each as it was written', async () => {
     const gateway = new FakeGateway([runner])
     gateway.logs[runner.id] = [
-      { stream: 'stdout', text: 'Listening for Jobs' },
-      { stream: 'stderr', text: 'Http response code: NotFound' },
+      { stream: 'stdout', text: 'Listening for Jobs', time: null },
+      { stream: 'stderr', text: 'Http response code: NotFound', time: null },
     ]
 
     const wrapper = await logsOf(gateway)

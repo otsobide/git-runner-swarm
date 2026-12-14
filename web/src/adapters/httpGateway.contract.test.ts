@@ -139,9 +139,10 @@ describe.skipIf(api === undefined)('httpGateway against the API', () => {
     expect(Array.isArray(lines)).toBe(true)
     expect(lines.length).toBeLessThanOrEqual(50)
     for (const line of lines) {
-      expect(Object.keys(line).sort()).toEqual(['stream', 'text'])
+      expect(Object.keys(line).sort()).toEqual(['stream', 'text', 'time'])
       expect(['stdout', 'stderr']).toContain(line.stream)
       expect(typeof line.text).toBe('string')
+      expect(line.time === null || /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(line.time)).toBe(true)
     }
   })
 

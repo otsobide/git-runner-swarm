@@ -46,6 +46,8 @@ export interface LogLine {
   /** The output it was written to. */
   stream: 'stdout' | 'stderr'
   text: string
+  /** When it was logged, in UTC, to the millisecond (`2026-11-10T07:07:20.123Z`); `null` when the panel's runtime does not say. */
+  time: string | null
 }
 
 /** How many of a runner's latest log lines the panel shows. */

@@ -7,7 +7,7 @@ use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{Value, json};
-use swarm_application::RunnerService;
+use swarm_application::{RunnerError, RunnerService};
 use swarm_domain::RunnerId;
 
 use crate::dto::{
@@ -29,6 +29,8 @@ type Service = State<Arc<RunnerService>>;
 /// - `POST /runners/{id}/start`, `POST /runners/{id}/stop`.
 /// - `GET /runners/{id}/logs`: the latest lines it logged, as many as the
 ///   query parameter `lines` says, 200 unless it is given.
+/// - `POST /images/{key}/pull`: has an image pulled, answering as the
+///   pull begins.
 pub fn api(service: Arc<RunnerService>) -> Router {
     Router::new()
         .route("/health", get(health))
@@ -38,6 +40,7 @@ pub fn api(service: Arc<RunnerService>) -> Router {
         .route("/runners/{id}/start", post(start))
         .route("/runners/{id}/stop", post(stop))
         .route("/runners/{id}/logs", get(logs))
+        .route("/images/{key}/pull", post(pull_image))
         .fallback(no_such_endpoint)
         .with_state(service)
 }
@@ -49,8 +52,9 @@ async fn health(State(service): Service) -> Result<Json<Value>, ApiError> {
     Ok(Json(json!({ "status": "ok" })))
 }
 
-async fn images(State(service): Service) -> Json<Vec<ImageResponse>> {
-    Json(service.images().iter().map(ImageResponse::from).collect())
+async fn images(State(service): Service) -> Result<Json<Vec<ImageResponse>>, ApiError> {
+    let images = service.image_states().await?;
+    Ok(Json(images.iter().map(ImageResponse::from).collect()))
 }
 
 async fn list(
@@ -113,6 +117,34 @@ async fn logs(
     let Query(query) = query.map_err(|rejection| ApiError::Malformed(rejection.body_text()))?;
     let lines = service.logs(runner_id(&id)?, query.into_tail()?).await?;
     Ok(Json(LogsResponse::from(lines.as_slice())))
+}
+
+/// Has an image pulled, and answers as the pull begins. The pull goes on
+/// in a task of its own: it takes minutes, and whoever asked for it may
+/// be gone by its end, a browser closed or a proxy tired of waiting,
+/// which must not stop it.
+async fn pull_image(
+    State(service): Service,
+    Path(key): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let (image, pull) = service
+        .pull_image(&key)
+        .await
+        .map_err(|error| match error {
+            RunnerError::UnknownImage(key) => ApiError::NoSuchImage(key),
+            error => ApiError::from(error),
+        })?;
+    if let Some(pull) = pull {
+        tokio::spawn(async move {
+            let image = pull.image().clone();
+            tracing::info!(%image, "pulling the image");
+            match pull.await {
+                Ok(()) => tracing::info!(%image, "pulled the image"),
+                Err(error) => tracing::warn!("{error}"),
+            }
+        });
+    }
+    Ok((StatusCode::ACCEPTED, Json(ImageResponse::from(&image))))
 }
 
 async fn no_such_endpoint() -> ApiError {

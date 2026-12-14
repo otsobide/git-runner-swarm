@@ -6,8 +6,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use swarm_application::CreateRunner;
-use swarm_application::ports::RunnerImage;
+use swarm_application::{CreateRunner, ImagePull, ImageState};
 use swarm_domain::{
     CpuLimit, EngineAccess, GpuAccess, InvalidValue, LogLine, LogTail, MemoryLimit, OwnerName,
     RegistrationToken, RepositoryName, Runner, RunnerFilter, RunnerLabel, RunnerLabels,
@@ -84,22 +83,54 @@ fn seconds_since_epoch(time: SystemTime) -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
-/// A runner image runners can be created from, as the API answers it.
+/// A runner image runners can be created from, and what the engine has
+/// of it, as the API answers it.
 #[derive(Debug, Serialize)]
 pub(crate) struct ImageResponse {
     key: String,
     forge: &'static str,
     image: String,
     description: String,
+    /// Whether the engine has it, so a runner is created from it without
+    /// a pull.
+    present: bool,
+    /// The pull last asked for of it, under way or failed; `null` when
+    /// it ended well, or none was asked for.
+    pull: Option<PullResponse>,
 }
 
-impl From<&dyn RunnerImage> for ImageResponse {
-    fn from(image: &dyn RunnerImage) -> Self {
+/// The pull of an image, as the API answers it: `status` says which of
+/// the two it is.
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "lowercase")]
+enum PullResponse {
+    Pulling {
+        /// Hundredths of the way, 0 to 100; `null` while the engine
+        /// cannot say.
+        progress: Option<u8>,
+    },
+    Failed {
+        /// Why, as the engine said it.
+        error: String,
+    },
+}
+
+impl From<&ImageState> for ImageResponse {
+    fn from(image: &ImageState) -> Self {
         Self {
-            key: image.key().to_owned(),
-            forge: image.forge().as_str(),
-            image: image.image().to_string(),
-            description: image.description().to_owned(),
+            key: image.key.clone(),
+            forge: image.forge.as_str(),
+            image: image.image.to_string(),
+            description: image.description.clone(),
+            present: image.present,
+            pull: image.pull.as_ref().map(|pull| match pull {
+                ImagePull::Pulling(progress) => PullResponse::Pulling {
+                    progress: progress.as_percent(),
+                },
+                ImagePull::Failed(reason) => PullResponse::Failed {
+                    error: reason.clone(),
+                },
+            }),
         }
     }
 }
@@ -299,6 +330,7 @@ fn present(value: Option<String>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
+    use swarm_application::ports::PullProgress;
     use swarm_domain::{
         Forge, ImageReference, RunnerDefinition, RunnerId, RunnerStatus, ScopeKind,
     };
@@ -611,5 +643,61 @@ mod tests {
 
         assert_eq!(answered["cpus"], json!("0.5"));
         assert_eq!(answered["memory"], json!("4g"));
+    }
+
+    fn image(present: bool, pull: Option<ImagePull>) -> Value {
+        let state = ImageState {
+            key: "github-official".to_owned(),
+            forge: Forge::GitHub,
+            image: ImageReference::new("ghcr.io/actions/actions-runner:latest").unwrap(),
+            description: "GitHub's official runner image".to_owned(),
+            present,
+            pull,
+        };
+        serde_json::to_value(ImageResponse::from(&state)).unwrap()
+    }
+
+    #[test]
+    fn answers_an_image_with_whether_the_engine_has_it() {
+        assert_eq!(
+            image(true, None),
+            json!({
+                "key": "github-official",
+                "forge": "github",
+                "image": "ghcr.io/actions/actions-runner:latest",
+                "description": "GitHub's official runner image",
+                "present": true,
+                "pull": null,
+            })
+        );
+        assert_eq!(image(false, None)["present"], false);
+    }
+
+    #[test]
+    fn answers_how_far_along_the_pull_of_an_image_is_once_that_is_known() {
+        let pulling = |progress| image(false, Some(ImagePull::Pulling(progress)))["pull"].clone();
+
+        assert_eq!(
+            pulling(PullProgress::UNKNOWN),
+            json!({ "status": "pulling", "progress": null })
+        );
+        assert_eq!(
+            pulling(PullProgress::percent(42)),
+            json!({ "status": "pulling", "progress": 42 })
+        );
+    }
+
+    #[test]
+    fn answers_why_the_last_pull_of_an_image_failed() {
+        let failed =
+            ImagePull::Failed("the image nope:never could not be pulled: denied".to_owned());
+
+        assert_eq!(
+            image(true, Some(failed))["pull"],
+            json!({
+                "status": "failed",
+                "error": "the image nope:never could not be pulled: denied",
+            })
+        );
     }
 }

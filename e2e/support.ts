@@ -52,9 +52,9 @@ export interface NewRunner {
 export const onAJob = 'on-a-job'
 export const runningJob = 'build (linux, x64)'
 /**
- * The label that has such a runner print its diagnostic log too, as a
- * runner created by an earlier panel does: so much is written after the
- * line that names the job that the name is soon out of sight.
+ * The label that has such a runner print its diagnostic log too, as
+ * GitHub's image has every runner do: so much is written after the line
+ * that names the job that the name is soon out of sight.
  */
 export const printsItsLog = 'prints-its-log'
 

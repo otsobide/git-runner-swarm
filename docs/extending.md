@@ -116,7 +116,7 @@ Nothing else in the backend knows anything about images.
    job told wrong. Look at what a real runner of the image logs before
    trusting what it is said to: GitHub's image has its runners print
    their diagnostic log, thousands of lines to a job, which its adapter
-   turns off (`ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT`) and reads around.
+   reads around.
    An image that runs GitHub's own runner is, again, best adapted in
    `swarm-github`, where `activity::read` already reads it.
 

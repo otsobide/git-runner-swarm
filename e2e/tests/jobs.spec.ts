@@ -4,7 +4,7 @@
  * runner is stopped or deleted. A runner of the stand-in image labelled
  * `on-a-job` runs a job for as long as it is up; labelled
  * `prints-its-log` as well, it buries the job's name under its
- * diagnostic log, as a runner created by an earlier panel does.
+ * diagnostic log, as every runner of GitHub's image does.
  */
 import { expect, test } from '@playwright/test'
 
@@ -13,7 +13,6 @@ import {
   createRunner,
   deleteTestRunners,
   docker,
-  fileIn,
   onAJob,
   owner,
   printsItsLog,
@@ -47,13 +46,6 @@ test('says which job a runner is running, in its row and through the API', async
   await expect(page.locator('.counts')).toContainText('on a job')
   expect(await runnerNamed(request, 'deployer')).toMatchObject({ busy: true, job: runningJob })
   expect(await runnerNamed(request, 'builder')).toMatchObject({ busy: false, job: null })
-})
-
-test('starts a runner told to keep its diagnostic log out of what it writes', async ({ page }) => {
-  // Once it says its job, it has written down what it was started with.
-  await expect(row(page, owner.mine, 'deployer').locator('.status')).toHaveText(`Running job ${runningJob}`)
-
-  expect(fileIn(working, 'run.env')).toContain('ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT=0\n')
 })
 
 test('knows a runner that prints its diagnostic log is at a job, though not which, and asks before it stops it', async ({

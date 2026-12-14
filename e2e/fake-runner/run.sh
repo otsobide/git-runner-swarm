@@ -9,9 +9,9 @@
 # runner does, the time first, which is what the panel tells it by.
 #
 # One registered with `prints-its-log` as well does what a runner told to
-# print its diagnostic log does, as GitHub's image tells its runners and
-# the panel tells them not to: the program that runs the job writes line
-# upon line after the one that names the job, which is soon out of sight.
+# print its diagnostic log does, as GitHub's image tells its runners: the
+# program that runs the job writes line upon line after the one that
+# names the job, which is soon out of sight.
 env > run.env
 echo "Listening for Jobs"
 

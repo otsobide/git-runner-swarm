@@ -338,7 +338,6 @@ that name over.
 | `RUNNER_LABELS`    | its extra labels, comma-separated                        |
 | `RUNNER_EPHEMERAL` | `true` or `false`                                        |
 | `RUNNER_TOKEN`     | the registration token (a secret variable)               |
-| `ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT` | `0`: the runner keeps its diagnostic log to its files (below) |
 
 Restart policy: `unless-stopped` for a persistent runner, so it comes
 back after a crash or a reboot; none for an ephemeral one, which is done
@@ -375,20 +374,20 @@ was made for), and that log is 298,000 lines over the same six hours,
 <level> <what>] …`) and by the worker, the program that runs one job
 (`[WORKER <time> …`). The line naming a job is hundreds of lines behind
 within a second of it, and out of any reach long before the job ends.
-So:
 
-- **Runners are started told not to print it**
-  (`ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT=0`). The log is still written to
-  the runner's `_diag` directory, in its container; its output is the
-  runner's own lines, which is what the panel's logs are meant to show,
-  and what names its job for as long as it runs it.
-- **A worker's line is read too**, for the runners created before, whose
-  environment was fixed when they were: it tells that a job is being
-  run, as the worker is there for nothing else. The line that named the
-  job is looked for before it in the lines read; found, it names the
-  job; otherwise the runner is running a job without a name, which is
-  how the panel shows it. The listener's lines tell nothing either way,
-  and are passed over.
+So a worker's line is read too: it tells that a job is being run, as
+the worker is there for nothing else. The line that named the job is
+looked for before it in the lines read; found, it names the job;
+otherwise the runner is running a job without a name, which is how the
+panel shows it, and how it shows most of a job of GitHub's image after
+its first moments. The listener's lines tell nothing either way, and
+are passed over.
+
+The panel leaves the image's setting as it is. Starting runners with
+`ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT=0` would keep the log to the
+runner's `_diag` directory and name every job for as long as it runs,
+but would change what every runner's logs show from what GitHub's
+image makes them.
 
 The words are runner 2.338's, read in the image's own files and in what
 real runners logged, and no contract of the runner's. A line counts
@@ -584,9 +583,9 @@ way (see [security.md](security.md)).
   list; words that are the runner's to change, in which case runners
   are listed as running no job until the adapter learns the new ones; a
   job that cannot be told when it cannot be read, which the panel shows
-  as it shows a runner at rest; and runners that no longer print their
-  diagnostic log where `docker logs` shows it, but keep it in their
-  container.
+  as it shows a runner at rest; and, with GitHub's image, a job named
+  only in its first moments, as its runners print their diagnostic log
+  where the line that named it is soon lost.
 - **A script for the official image.** GitHub's image is the one GitHub
   maintains and updates; giving it a command keeps it unmodified, rather
   than shipping and maintaining an image of the panel's own.

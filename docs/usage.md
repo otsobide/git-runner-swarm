@@ -312,7 +312,7 @@ be done with it.
 | ------ | ----------------------------------- | ------------------------------------------------------------------------------------------------- |
 | green  | Running                             | The container runs: the runner is registered, or registering.                                     |
 | green  | Running job *name*                  | The runner is running that job, named as its workflow names it.                                   |
-| green  | Running a job                       | The runner is running a job the panel cannot name: a runner created by an earlier version.        |
+| green  | Running a job                       | The runner is running a job the panel cannot name, as is most often so with GitHub's image.      |
 | amber, blinking | Restarting after exiting with *n* | The runner exited with code *n* and Docker is starting it again, over and over. Something is wrong. |
 | red    | Could not register                  | GitHub refused the runner's token, or could not be reached. The runner is stopped; its logs say why. |
 | red    | Failed, exited with *n*             | The runner exited with code *n* and will not be restarted.                                        |
@@ -335,13 +335,11 @@ runner shown as plain *Running* is waiting for a job, or still
 registering; rarely, it is one whose job the panel could not tell (see
 [Troubleshooting](#troubleshooting)).
 
-A runner created by an earlier version of the panel shows *Running a
-job*, without a name. It prints its diagnostic log among its own lines,
-thousands of lines to a job, and the one that named the job is soon far
-behind them: the panel knows by them that a job is being run, not which.
-Runners created now are told to keep that log to their files, and name
-their jobs; to have an older runner do so, delete it and create it
-again.
+A runner of GitHub's image mostly shows *Running a job*, without a
+name. The image has its runners print their diagnostic log among their
+own lines, thousands of lines to a job, and the one that named the job
+is soon far behind them: the panel knows by them that a job is being
+run, and names it only in the first moments after the runner takes it.
 
 The panel asks for the runners again every five seconds, so what a
 runner does on its own (take a job, finish it, fail) shows within a few
@@ -438,12 +436,10 @@ few seconds. Scrolled up, the log stays where it was. The **Logs**
 button is there whatever the runner is doing, so a runner that failed
 or keeps restarting can say why.
 
-A runner writes little there: that it listens, each job it takes, and
-how the job ended. Its diagnostic log, which says a great deal more, is
-kept in its container, in `/home/runner/_diag` (`docker exec
-git-runner-swarm-<id> ls _diag`). A runner created by an earlier version
-of the panel prints it into its logs as well, thousands of lines to a
-job.
+Besides what the runner writes for a person (that it listens, each job
+it takes, and how the job ended), GitHub's image has it print its
+diagnostic log there, thousands of lines to a job: lines starting
+`[RUNNER` and `[WORKER`, which are most of what a runner at work shows.
 
 ![The logs of a runner, beside the panel](images/runner-logs.png)
 
@@ -498,11 +494,11 @@ does not log as GitHub's runner does, or sends what the runner writes
 elsewhere. Such a runner is stopped without a question, so look at its
 logs, or at the job on GitHub, before stopping it.
 
-**A runner shows *Running a job*, and never the job's name.** It was
-created by an earlier version of the panel, and prints its diagnostic
-log into its logs (lines starting `[RUNNER` and `[WORKER`), which
-buries the line naming the job. The panel still asks before stopping
-it. Delete it and create it again for a runner that names its jobs.
+**A runner shows *Running a job*, and seldom the job's name.** GitHub's
+image has it print its diagnostic log into its logs (lines starting
+`[RUNNER` and `[WORKER`), which soon buries the line naming the job.
+The panel still knows it is at a job, and asks before stopping it; the
+job is on GitHub, under the repository's **Actions**.
 
 **Creating a runner fails with *already serves*.** Another runner in the
 panel has that name for that URL, ignoring case. Choose another name, or

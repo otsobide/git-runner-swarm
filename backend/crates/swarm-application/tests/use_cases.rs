@@ -5,8 +5,8 @@
 
 use std::sync::Arc;
 
-use swarm_application::ports::RunnerImage;
-use swarm_application::{CreateRunner, RunnerError, RunnerImages, RunnerService};
+use swarm_application::ports::{PullProgress, RunnerImage};
+use swarm_application::{CreateRunner, ImagePull, RunnerError, RunnerImages, RunnerService};
 use swarm_domain::{
     EngineAccess, Forge, GpuAccess, ImageReference, OwnerName, RegistrationToken, Runner,
     RunnerFilter, RunnerLabel, RunnerLabels, RunnerLifecycle, RunnerLimits, RunnerName,
@@ -194,4 +194,23 @@ async fn refuses_an_image_the_panel_was_not_given() {
         service.create(command).await,
         Err(RunnerError::UnknownImage(key)) if key == "gitea-act-runner"
     ));
+}
+
+#[tokio::test]
+async fn pulls_the_official_image_on_its_own_and_has_it_from_then_on() {
+    let (service, runtime) = service();
+    let official = ImageReference::new("ghcr.io/actions/actions-runner:latest").unwrap();
+
+    let before = service.image_states().await.unwrap();
+    let (asked, pull) = service.pull_image(GitHubOfficialImage::KEY).await.unwrap();
+    pull.expect("a pull to run").await.unwrap();
+    let after = service.image_states().await.unwrap();
+
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].image, official);
+    assert!(!before[0].present);
+    assert_eq!(asked.pull, Some(ImagePull::Pulling(PullProgress::UNKNOWN)));
+    assert!(after[0].present);
+    assert_eq!(after[0].pull, None);
+    assert!(runtime.has_image(&official));
 }

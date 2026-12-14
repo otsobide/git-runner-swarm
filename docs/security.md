@@ -109,14 +109,49 @@ Unless asked, the panel gives runners nothing of the host's: no Docker
 socket, no devices, no mounts, no extra privileges, and Docker's default network,
 from which they can reach the internet and whatever the host can reach.
 
-A runner created with **Give its jobs this host's Docker** is the one
-exception, and a large one: its jobs get the host's Docker socket, so
+A runner created with **This host's Docker** is the largest exception:
+its jobs get the host's Docker socket, so
 any of them can start a container that mounts the host's filesystem,
 and is root on the host. Give it only to runners of repositories where
 every workflow, and everyone who can change one, is trusted; never to a
 runner of a public repository. The panel shows such runners as using
 the host's Docker in their row, and `docker ps --filter
 label=git-runner-swarm.engine=host` lists them.
+
+A runner created with **A Docker of its own** gets no socket of the
+host's. Its jobs use an engine that runs for them alone, in a second
+container beside the runner's, and that is deleted with the runner. It
+is **not a sandbox**, and no place for code you do not trust: an engine
+needs privileges of the host's to run, so its container is privileged,
+and a privileged container can reach the host's devices and kernel. A
+job that means to take over the host can, with more work than through
+the host's socket, and no less surely. The same rule holds: only for
+repositories where every workflow, and everyone who can change one, is
+trusted; never for a public repository.
+
+What a Docker of its own does give is distance from the host for jobs
+that mean no harm:
+
+- they see and touch none of the host's containers, images and
+  volumes, the other runners among them: not by accident, and not
+  through an action that lists or prunes what Docker holds;
+- what they start, pull and leave is their runner's, and is removed
+  with it, where on the host's Docker it stays;
+- nothing of the host's is mounted into the runner. The runner's own
+  container has no privilege: only its Docker's has.
+
+What it costs: a privileged container and an engine for each such
+runner, and no sharing of images, with the host or between runners:
+each pulls its own, and loses them when it is deleted. Prefer
+**One job** runners with it, so that no job finds what another left in
+the engine either. `docker ps --filter
+label=git-runner-swarm.engine=own` lists the runners that have one, and
+`docker ps --filter label=git-runner-swarm.engine-of` their engines.
+
+A runner in its engine's network shares that network with every
+container its jobs start with a published port or on the engine's host
+network: a service one job leaves running on a persistent runner is
+reachable by the next.
 
 A runner created with **Give its jobs this host's GPUs** gets the GPUs'
 device files, and joins the groups owning them (`video` and `render`,

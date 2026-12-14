@@ -137,13 +137,27 @@ use. Left empty, it may use all of it.
 
 They are Docker's own limits on the runner's container
 (`docker run --cpus --memory`), and the runner's row says what they are.
+A runner given a Docker of its own has them on that Docker too (see
+[Docker in jobs](#a-docker-of-its-own)).
 
-**Docker.** Ticking **Give its jobs this host's Docker** lets the
-runner's jobs use the host's Docker engine, to build images and run
-containers. Its jobs can then do anything on the host that root can, so
-only tick it for repositories whose every workflow you trust (see
-[security.md](security.md)). The runner's row then says *Its jobs use
-this host's Docker*. How it works, and what does not, is under
+**Docker.** Which Docker engine the runner's jobs are given, to build
+images and run containers with:
+
+- **No Docker**, unless another is chosen: the `docker` command in
+  GitHub's image then has no engine to talk to.
+- **A Docker of its own**: an engine that runs beside the runner, for
+  its jobs alone, and is deleted with it. Its jobs can mount their
+  files into the containers they start, and use `container:` and
+  `services:`. It takes a privileged container for each such runner,
+  and every such runner pulls its images anew.
+- **This host's Docker**: the engine the runner itself runs on, with
+  every container and image on it. Its jobs can then do anything on
+  the host that root can.
+
+Neither engine is for workflows you do not trust: see
+[security.md](security.md#what-runners-can-do). The runner's row says
+which its jobs use: *Its jobs use a Docker of its own*, or *Its jobs
+use this host's Docker*. How each works, and what does not, is under
 [Docker in jobs](#docker-in-jobs).
 
 **GPU.** Ticking **Give its jobs this host's GPUs** gives the runner's
@@ -162,9 +176,12 @@ a choice.
 
 1. pulls the image, if Docker does not have it (the first time takes a
    while: it is over 2 GB unpacked);
-2. creates the runner's container, `git-runner-swarm-<id>`, and starts
+2. for a runner given a Docker of its own, pulls that Docker's image
+   too if it is missing, and creates and starts its container,
+   `git-runner-swarm-<id>-docker`, with the volumes the two share;
+3. creates the runner's container, `git-runner-swarm-<id>`, and starts
    it;
-3. the container registers the runner with GitHub, then waits for jobs.
+4. the container registers the runner with GitHub, then waits for jobs.
 
 The runner appears in the panel at once; it shows as **Idle** under the
 repository's or organization's **Settings › Actions › Runners** a few
@@ -195,13 +212,117 @@ little else:
 - compilers (`gcc`, `make`), language runtimes, and everything else a
   GitHub-hosted runner comes with are not;
 - the `docker` command (with `buildx`, but not `compose`) is there, but
-  no Docker engine to use, unless the runner was given the host's.
+  no Docker engine to use, unless the runner was given one.
 
 So jobs install what they need, with the `actions/setup-*` actions
 (Node, Python, Go, Java, …) or `sudo apt-get install`. On a persistent
 runner, what one job installs stays for the next.
 
 ### Docker in jobs
+
+A runner's jobs have a Docker engine to use only when the runner was
+created with one: one of its own, or the host's.
+
+|                                                 | A Docker of its own               | This host's Docker                     |
+| ----------------------------------------------- | --------------------------------- | -------------------------------------- |
+| `docker build`, `docker run`                    | yes                               | yes                                    |
+| Mounting the job's files, `-v "$PWD:/src"`      | yes                               | no                                     |
+| `container:` jobs and `services:`               | yes                               | no                                     |
+| A port a job's container publishes              | is on the runner's `localhost`    | is on the host                         |
+| What jobs see                                   | what they made themselves         | every container, image and volume of the host |
+| What jobs leave                                 | is deleted with the runner        | stays on the host                      |
+| Images                                          | pulled by each runner, for itself | the host's, shared                     |
+| What it takes                                   | a privileged container per runner | the host's socket in the runner        |
+| A job that means to can take over the host      | yes                               | yes, with one command                  |
+
+#### A Docker of its own
+
+Beside the runner's container, the panel runs a second one,
+`git-runner-swarm-<id>-docker`: Docker's own image of its engine
+(`docker:29-dind`, unless
+[`GRS_DIND_IMAGE`](configuration.md#grs_dind_image) says otherwise),
+privileged, as an engine has to be. The `docker` commands of the
+runner's jobs talk to that engine, and what they start are its
+containers, beside the runner and not inside it. So the two are made to
+hold the same things at the same places:
+
+- **the engine's socket**, at `/var/run/docker.sock` in both, which the
+  runner's user may use;
+- **the runner's work directory**, `/home/runner/_work`, the same files
+  at the same path in both. Everything a job works on is under it: its
+  checkout (`$GITHUB_WORKSPACE`), its temporary files (`$RUNNER_TEMP`),
+  the actions and tools it downloads. A path under it means to the
+  engine what it means to the job;
+- **the network**: the runner is in its engine's, so a port a container
+  publishes is on the runner's own `localhost`, as on a GitHub-hosted
+  runner.
+
+The engine is also given a copy of the Node that GitHub's image comes
+with, which the runner hands the containers of a `container:` job to
+run JavaScript actions in them.
+
+```yaml
+jobs:
+  build:
+    runs-on: [self-hosted, docker]
+    # The steps run in this container, which the runner's Docker starts.
+    container: node:24
+    steps:
+      - uses: actions/checkout@v7
+      - run: npm ci && npm run build
+
+  test:
+    runs-on: [self-hosted, docker]
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+    steps:
+      - uses: actions/checkout@v7
+      - run: ./run-tests.sh
+        env:
+          # What a service publishes is on the runner's own localhost.
+          DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+
+  image:
+    runs-on: [self-hosted, docker]
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t my-app .
+      # The job's own files, mounted into a container the job starts.
+      - run: docker run --rm -v "$PWD:/src" my-app /src/run-tests.sh
+```
+
+Label such runners (`docker`, here) so the workflows that need them
+pick them. Worth knowing:
+
+- **Only the work directory is shared.** `docker run -v /tmp/data:/data`
+  or `-v "$HOME/.cache:/cache"` mounts the engine's own, empty,
+  directory. Keep what a container must see under `$GITHUB_WORKSPACE`
+  or `$RUNNER_TEMP`.
+- **Every runner pulls its own images.** Nothing is shared with the
+  host's images, or between runners. A persistent runner keeps what it
+  pulled and built for its next job; deleting a runner deletes its
+  engine, with every image, container and volume its jobs left there.
+- **The runner's limits are its Docker's too.** The CPUs and memory a
+  runner is limited to hold its own container, where steps run unless
+  the job is a `container:` one, and again its Docker's container,
+  where every container its jobs start runs: the two together may use
+  up to twice the limit. An engine needs memory of its own: with less
+  than a few hundred megabytes, it fails before any job does.
+- **It goes well with One job runners.** Each job then gets an engine
+  nothing ran in before. The engine of a runner that is done with its
+  job keeps running until the runner is deleted.
+- **The runner waits for its Docker**, up to two minutes, before it
+  takes jobs: the engine starts with the runner, and takes a few
+  seconds to listen.
+- **It is not a sandbox**: see
+  [security.md](security.md#what-runners-can-do).
+
+#### This host's Docker
 
 A runner given the host's Docker has the host's Docker socket mounted at
 `/var/run/docker.sock`, and its user joins the group owning the socket,
@@ -228,13 +349,14 @@ inside it. So:
 - **What jobs leave stays**: images, volumes and containers a job does
   not remove are left on the host, and deleting the runner does not
   remove them.
-- **`docker compose` is not in GitHub's image**: install it in the job,
-  or use an image of your own (see
-  [configuration.md](configuration.md#grs_github_image)).
 
 The socket mounted is `/var/run/docker.sock` on the host, unless
 `GRS_RUNNER_DOCKER_SOCKET` says otherwise (for rootless Docker, for
 example).
+
+Whichever Docker a runner has, **`docker compose` is not in GitHub's
+image**: install it in the job, or use an image of your own (see
+[configuration.md](configuration.md#grs_github_image)).
 
 ### GPUs in jobs
 
@@ -329,7 +451,8 @@ top always count every runner, filtered or not.
 `GRS_STOP_TIMEOUT` seconds (30 by default) to stop cleanly, cancelling
 the job it is running, before it is killed. GitHub shows it offline
 until it is started again. Docker does not restart a stopped runner,
-not even after a reboot.
+not even after a reboot. A runner's own Docker is stopped after it, and
+started before it: what its jobs left in it is still there.
 
 **Start** starts a stopped runner's container again. It needs no new
 token: the runner's registration is kept in its container. A runner
@@ -337,7 +460,9 @@ that could not register has none, so starting it tries to register it
 again, with the token it was created with.
 
 **Delete**, after a confirmation in the row, removes the runner's
-container (stopping it first) and everything in it. GitHub keeps
+container (stopping it first) and everything in it, and with it the
+runner's own Docker, if it has one: its container, the images and
+containers its jobs left there, and the work directory. GitHub keeps
 listing the runner, offline, until it drops it on its own (a day for an
 ephemeral runner, two weeks for another), or until it is removed by
 hand:
@@ -356,7 +481,7 @@ hand:
 A runner created again under the same name takes the offline one's
 place, so removing it first is not necessary.
 
-A runner's URL, name, labels, kind and limits cannot be changed: delete it and
+A runner's URL, name, labels, kind, limits and Docker cannot be changed: delete it and
 create it again, with a new token.
 
 ## Runners outlive the panel
@@ -367,7 +492,8 @@ of it in the container's labels. So:
 - stopping, upgrading or deleting the panel leaves runners running;
 - a new panel, on the same Docker, finds every runner again;
 - after a reboot, Docker starts persistent runners again (but not the
-  ones that were stopped), and the panel with them.
+  ones that were stopped), and the panel with them. A runner's own
+  Docker is started first, and its runner then joins it.
 
 ## Looking inside a runner
 
@@ -392,6 +518,10 @@ docker logs -f git-runner-swarm-<id>
 
 # Everything the panel stores about a runner.
 docker inspect --format '{{json .Config.Labels}}' git-runner-swarm-<id>
+
+# The Docker of a runner's own: what the engine says, and what it holds.
+docker logs git-runner-swarm-<id>-docker
+docker exec git-runner-swarm-<id>-docker docker ps --all
 ```
 
 The panel's own logs:
@@ -441,6 +571,26 @@ host shows what it has. With `nvidia`, *could not select device driver*
 means the NVIDIA Container Toolkit is not installed, or not set up for
 Docker.
 
+**Creating a runner fails with *could not give the runner a Docker of
+its own*.** The rest of the message is Docker's own. Most often the
+host's Docker does not run privileged containers (rootless Docker, or
+a host that forbids them): such a host cannot give runners a Docker of
+their own. *Could not be pulled*, naming `docker:29-dind`, is the
+engine's image: check the host reaches Docker Hub, and the image's name
+if [`GRS_DIND_IMAGE`](configuration.md#grs_dind_image) is set.
+
+**Jobs fail with *Cannot connect to the Docker daemon* on a runner
+given a Docker of its own.** Its engine is not running, or not yet:
+`docker logs git-runner-swarm-<id>-docker` says why. Too small a memory
+limit is one reason, as the limit is the engine's too. **Stop** and
+**Start** start both again, the engine first.
+
+**A runner given a Docker of its own restarts on its own.** Its
+Docker's container was restarted without it, after the engine failed or
+by hand, and took the network the runner was in with it. The panel
+restarts such a runner when it next lists the runners, so that it
+reaches GitHub again.
+
 **The panel shows *The panel's server cannot be reached*.** The panel's
 container stopped. `docker compose ps` and `docker compose logs panel`
 say why.
@@ -467,10 +617,19 @@ something it cannot use; the message says what it expects. See
 
 ## Removing everything
 
-1. Delete every runner from the panel (or, from a shell:
-   `docker rm -f $(docker ps -aq --filter label=git-runner-swarm.managed=true)`).
+1. Delete every runner from the panel. From a shell, without the
+   panel, the runners go first, then what makes up the Docker of those
+   that have one of their own: its containers, with what they hold, and
+   the volumes they shared.
+
+   ```sh
+   docker rm -f $(docker ps -aq --filter label=git-runner-swarm.managed=true)
+   docker rm -f -v $(docker ps -aq --filter label=git-runner-swarm.engine-of)
+   docker volume rm $(docker volume ls -q --filter label=git-runner-swarm.engine-of)
+   ```
 2. Remove their registrations on GitHub, if you would rather not wait
    for GitHub to drop them ([see above](#stopping-starting-and-deleting)).
 3. Stop the panel and remove its image:
    `docker compose down --rmi all`.
-4. Optionally, remove the runner image: `docker rmi ghcr.io/actions/actions-runner:latest`.
+4. Optionally, remove the runner image, and the image of the runners'
+   own Docker: `docker rmi ghcr.io/actions/actions-runner:latest docker:29-dind`.

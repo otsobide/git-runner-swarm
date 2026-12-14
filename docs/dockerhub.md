@@ -52,9 +52,13 @@ the runner registers with GitHub as its container starts.
   status lamp: running, restarting, failed, stopped.
 - **Shows each runner's logs**, kept current, so a runner that fails
   says why.
+- **Gives a runner's jobs Docker**, only when asked: an engine of the
+  runner's own, beside it and deleted with it, where `container:` jobs
+  and `services:` work; or the host's. How each works is in the
+  [usage guide](https://github.com/otsobide/git-runner-swarm/blob/main/docs/usage.md#docker-in-jobs).
 - **Limits** the CPU and memory each runner may use, and, only when
-  asked, gives a runner's jobs the host's Docker to build images with,
-  or the host's GPUs (AMD, Intel or NVIDIA) to render and compute on.
+  asked, gives a runner's jobs the host's GPUs (AMD, Intel or NVIDIA)
+  to render and compute on.
 - **Stores nothing but Docker**: a runner is a container, with its
   definition in the container's labels. The panel can be stopped or
   upgraded while the runners carry on.
@@ -80,6 +84,7 @@ Environment variables, each optional:
 | `GRS_STOP_TIMEOUT`         | `30`                                    | Seconds a runner is given to stop cleanly before it is killed. |
 | `GRS_RUNNER_DOCKER_SOCKET` | `/var/run/docker.sock`                  | Docker's socket on the host, for runners given Docker.         |
 | `GRS_RUNNER_GPUS`          | `/dev/dri`                              | The GPUs runners given the host's get: device paths, `nvidia`. |
+| `GRS_DIND_IMAGE`           | `docker:29-dind`                        | The image the Docker of a runner's own runs from: a pinned tag, a mirror. |
 | `GRS_LISTEN`               | `0.0.0.0:8080`                          | The address the panel listens on, in its container.            |
 | `GRS_ALLOWED_HOSTS`        | none                                    | The names the panel is reached by, besides `localhost` and IP addresses. |
 | `RUST_LOG`                 | `info`                                  | How much the panel logs.                                       |
@@ -94,7 +99,8 @@ the host, and the panel has no login yet. Publish its port on
 `127.0.0.1` only, as above, and reach it through an SSH tunnel, or put
 it behind a proxy that authenticates, and tell the panel the name it is
 then reached by (`GRS_ALLOWED_HOSTS`). The jobs of a runner given the
-host's Docker are as much root on the host. See the
+host's Docker are as much root on the host, and a Docker of the
+runner's own, which runs privileged, is no sandbox either. See the
 [security guide](https://github.com/otsobide/git-runner-swarm/blob/main/docs/security.md).
 
 ## More

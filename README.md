@@ -18,10 +18,12 @@ and which are failing, and start, stop or delete them.
   owner, repository, status or label.
 - **Shows each runner's logs**, kept current, so a runner that fails
   says why.
+- **Gives a runner's jobs Docker**, only when asked: an engine of the
+  runner's own, beside it and deleted with it, where `container:` jobs,
+  `services:` and mounts of the job's files work; or the host's.
 - **Limits** the CPU and memory each runner may use, and, only when
-  asked, gives a runner's jobs the host's Docker to build images and run
-  containers with, or the host's GPUs (AMD, Intel or NVIDIA) to render,
-  encode video and compute on.
+  asked, gives a runner's jobs the host's GPUs (AMD, Intel or NVIDIA)
+  to render, encode video and compute on.
 - **Stores nothing but Docker**: a runner is a container, with its
   definition in the container's labels. The panel can be stopped or
   upgraded while the runners carry on.
@@ -64,7 +66,8 @@ on the host, and the panel has no login yet. `compose.yaml` publishes it
 on localhost only: reach it through an SSH tunnel, or put it behind a
 proxy that authenticates, and tell the panel the name it is then
 reached by (`GRS_ALLOWED_HOSTS`). The jobs of a runner given the host's Docker
-are as much root on the host. See [security](docs/security.md), also
+are as much root on the host, and a Docker of the runner's own, which
+runs privileged, is no sandbox either. See [security](docs/security.md), also
 for what self-hosted runners mean for public repositories.
 
 ## Documentation

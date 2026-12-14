@@ -35,7 +35,8 @@ function remove() {
         <span v-if="runner.lifecycle === 'ephemeral'" class="soft">, one job at a time</span>
       </p>
       <p v-if="limits !== null" class="limits soft">{{ limits }}</p>
-      <p v-if="runner.host_docker" class="engine soft">Its jobs use this host’s Docker</p>
+      <p v-if="runner.docker === 'host'" class="engine soft">Its jobs use this host’s Docker</p>
+      <p v-else-if="runner.docker === 'own'" class="engine soft">Its jobs use a Docker of its own</p>
       <p v-if="runner.host_gpu" class="gpu soft">Its jobs use this host’s GPUs</p>
     </div>
 

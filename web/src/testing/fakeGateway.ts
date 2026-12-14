@@ -15,13 +15,14 @@ export function aRunner(overrides: Partial<Runner> = {}): Runner {
     lifecycle: 'persistent',
     cpus: null,
     memory: null,
-    host_docker: false,
+    host_docker: overrides.docker === 'host',
     host_gpu: false,
     image: 'ghcr.io/actions/actions-runner:latest',
     status: 'running',
     exit_code: null,
     registration_failed: false,
     created_at: Math.floor(Date.now() / 1000),
+    docker: 'none',
     ...overrides,
   }
 }
@@ -81,8 +82,8 @@ export class FakeGateway implements RunnersGateway {
       lifecycle: newRunner.lifecycle,
       cpus: newRunner.cpus ?? null,
       memory: newRunner.memory ?? null,
-      host_docker: newRunner.host_docker ?? false,
       host_gpu: newRunner.host_gpu ?? false,
+      docker: newRunner.docker ?? 'none',
     })
     this.runners = [runner, ...this.runners]
     return copy(runner)

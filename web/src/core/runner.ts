@@ -7,6 +7,8 @@ export type Forge = 'github'
 export type RunnerStatus = 'created' | 'running' | 'restarting' | 'paused' | 'exited' | 'dead'
 export type ScopeKind = 'owner' | 'repository'
 export type Lifecycle = 'persistent' | 'ephemeral'
+/** Which Docker a runner's jobs are given: none, one of the runner's own, or the host's. */
+export type DockerAccess = 'none' | 'own' | 'host'
 
 /** A runner, as the API answers it. */
 export interface Runner {
@@ -24,7 +26,7 @@ export interface Runner {
   cpus: string | null
   /** The most memory it may use, as Docker writes sizes, `4g`; `null` for no limit. */
   memory: string | null
-  /** Whether its jobs are given the host's Docker. */
+  /** Whether its jobs are given the host's Docker: what `docker` says, as the API said it first. */
   host_docker: boolean
   /** Whether its jobs are given the host's GPUs. */
   host_gpu: boolean
@@ -39,6 +41,8 @@ export interface Runner {
   registration_failed: boolean
   /** Seconds since the Unix epoch. */
   created_at: number
+  /** Which Docker its jobs are given. */
+  docker: DockerAccess
 }
 
 /** One line a runner logged, without its line break, as the API answers it. */
@@ -70,12 +74,12 @@ export interface NewRunner {
   cpus?: string
   /** The most memory it may use, `4g`; no limit when left out. */
   memory?: string
-  /** Whether its jobs are given the host's Docker; not when left out. */
-  host_docker?: boolean
   /** Whether its jobs are given the host's GPUs; not when left out. */
   host_gpu?: boolean
   /** The key of the image; the forge's default when left out. */
   image?: string
+  /** Which Docker its jobs are given; none when left out. */
+  docker?: DockerAccess
 }
 
 /** Which runners to list. A criterion left empty narrows nothing. */

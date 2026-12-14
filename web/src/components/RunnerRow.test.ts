@@ -54,8 +54,9 @@ describe('RunnerRow', () => {
     expect(unlimited.find('.limits').exists()).toBe(false)
   })
 
-  it('says when a runner’s jobs use this host’s Docker', () => {
-    expect(row(aRunner({ host_docker: true })).find('.engine').text()).toBe('Its jobs use this host’s Docker')
+  it('says which Docker a runner’s jobs use, when they have one', () => {
+    expect(row(aRunner({ docker: 'host' })).find('.engine').text()).toBe('Its jobs use this host’s Docker')
+    expect(row(aRunner({ docker: 'own' })).find('.engine').text()).toBe('Its jobs use a Docker of its own')
     expect(row(aRunner()).find('.engine').exists()).toBe(false)
   })
 

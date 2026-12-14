@@ -39,6 +39,7 @@ function runner(overrides: Partial<Runner> = {}): Runner {
     exit_code: null,
     registration_failed: false,
     created_at: 1_700_000_000,
+    docker: 'none',
     ...overrides,
   }
 }

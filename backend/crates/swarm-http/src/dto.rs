@@ -32,7 +32,8 @@ pub(crate) struct RunnerResponse {
     cpus: Option<String>,
     /// The most memory it may use, `4g`; `null` for no limit.
     memory: Option<String>,
-    /// Whether its jobs are given the host's Docker.
+    /// Whether its jobs are given the host's Docker: what `docker` says,
+    /// as it was said before there was another Docker to give.
     host_docker: bool,
     /// Whether its jobs are given the host's GPUs.
     host_gpu: bool,
@@ -43,6 +44,8 @@ pub(crate) struct RunnerResponse {
     registration_failed: bool,
     /// Seconds since the Unix epoch.
     created_at: u64,
+    /// Which Docker its jobs are given: `none`, `host` or `own`.
+    docker: &'static str,
 }
 
 impl From<&Runner> for RunnerResponse {
@@ -75,6 +78,7 @@ impl From<&Runner> for RunnerResponse {
             exit_code: runner.exit_code(),
             registration_failed: runner.could_not_register(),
             created_at: seconds_since_epoch(runner.created_at()),
+            docker: definition.engine_access().as_str(),
         }
     }
 }
@@ -125,9 +129,11 @@ pub(crate) struct CreateRunnerRequest {
     /// The most memory it may use: `4g`, `512m`.
     #[serde(default)]
     memory: Option<String>,
-    /// Whether its jobs are given the host's Docker; not unless asked.
+    /// Whether its jobs are given the host's Docker: how it was asked
+    /// before there was another Docker to give, and still taken. `docker`
+    /// asks the same and more; given both, they must agree.
     #[serde(default)]
-    host_docker: bool,
+    host_docker: Option<bool>,
     /// Whether its jobs are given the host's GPUs; not unless asked.
     #[serde(default)]
     host_gpu: bool,
@@ -135,6 +141,10 @@ pub(crate) struct CreateRunnerRequest {
     /// unless given.
     #[serde(default)]
     image: Option<String>,
+    /// Which Docker its jobs are given: `none` unless asked, `host` for
+    /// the host's, or `own` for one of the runner's own.
+    #[serde(default)]
+    docker: Option<String>,
 }
 
 fn github() -> String {
@@ -188,10 +198,10 @@ impl CreateRunnerRequest {
                     .map(|memory| MemoryLimit::parse(&memory))
                     .transpose()?,
             ),
-            engine_access: if self.host_docker {
-                EngineAccess::Host
-            } else {
-                EngineAccess::Isolated
+            engine_access: match present(self.docker) {
+                Some(docker) => docker.parse()?,
+                None if self.host_docker == Some(true) => EngineAccess::Host,
+                None => EngineAccess::Isolated,
             },
             gpu_access: if self.host_gpu {
                 GpuAccess::Host
@@ -200,6 +210,20 @@ impl CreateRunnerRequest {
             },
             token: RegistrationToken::new(self.token)?,
             image: present(self.image),
+        })
+    }
+
+    /// Why the request cannot be taken, when its two ways of saying which
+    /// Docker the runner's jobs are given do not say the same: `docker`
+    /// asking for the host's while `host_docker` refuses it, or the
+    /// reverse. Neither could be followed without ignoring the other.
+    pub(crate) fn contradiction(&self) -> Option<String> {
+        let docker = self.docker.as_deref().map(str::trim)?;
+        let host_docker = self.host_docker?;
+        (!docker.is_empty() && docker.eq_ignore_ascii_case("host") != host_docker).then(|| {
+            format!(
+                "`docker` is `{docker}` and `host_docker` is `{host_docker}`, which do not say the same: leave `host_docker` out, or have it agree"
+            )
         })
     }
 }
@@ -411,10 +435,80 @@ mod tests {
             ("cpus", json!("lots"), "CPU limit"),
             ("cpus", json!(-1), "CPU limit"),
             ("memory", json!("4x"), "memory limit"),
+            ("docker", json!("root"), "engine access"),
         ] {
             let mut body = minimal();
             body[field] = value;
             assert_eq!(field_refused(body), refused, "{field}");
+        }
+    }
+
+    #[test]
+    fn reads_which_docker_a_runners_jobs_are_given() {
+        for (docker, expected) in [
+            ("none", EngineAccess::Isolated),
+            ("host", EngineAccess::Host),
+            ("own", EngineAccess::Own),
+            (" Own ", EngineAccess::Own),
+            ("", EngineAccess::Isolated),
+        ] {
+            let mut body = minimal();
+            body["docker"] = json!(docker);
+
+            let command = request(body).into_command().unwrap();
+
+            assert_eq!(command.engine_access, expected, "{docker}");
+        }
+    }
+
+    #[test]
+    fn still_reads_whether_a_runners_jobs_are_given_the_hosts_docker() {
+        for (host_docker, expected) in [(true, EngineAccess::Host), (false, EngineAccess::Isolated)]
+        {
+            let mut body = minimal();
+            body["host_docker"] = json!(host_docker);
+
+            let request = request(body);
+
+            assert_eq!(request.contradiction(), None);
+            assert_eq!(request.into_command().unwrap().engine_access, expected);
+        }
+    }
+
+    #[test]
+    fn takes_both_ways_of_asking_for_docker_when_they_agree() {
+        for (docker, host_docker, expected) in [
+            ("host", true, EngineAccess::Host),
+            ("own", false, EngineAccess::Own),
+            ("none", false, EngineAccess::Isolated),
+            ("", true, EngineAccess::Host),
+        ] {
+            let mut body = minimal();
+            body["docker"] = json!(docker);
+            body["host_docker"] = json!(host_docker);
+
+            let request = request(body);
+
+            assert_eq!(request.contradiction(), None, "{docker}, {host_docker}");
+            assert_eq!(request.into_command().unwrap().engine_access, expected);
+        }
+    }
+
+    #[test]
+    fn says_when_its_two_ways_of_asking_for_docker_disagree() {
+        for (docker, host_docker) in [("own", true), ("none", true), ("HOST", false)] {
+            let mut body = minimal();
+            body["docker"] = json!(docker);
+            body["host_docker"] = json!(host_docker);
+
+            let contradiction = request(body).contradiction().unwrap();
+
+            assert_eq!(
+                contradiction,
+                format!(
+                    "`docker` is `{docker}` and `host_docker` is `{host_docker}`, which do not say the same: leave `host_docker` out, or have it agree"
+                )
+            );
         }
     }
 
@@ -518,8 +612,39 @@ mod tests {
                 "exit_code": 1,
                 "registration_failed": false,
                 "created_at": 1_700_000_000,
+                "docker": "none",
             })
         );
+    }
+
+    #[test]
+    fn answers_which_docker_a_runners_jobs_are_given_both_ways() {
+        for (access, docker, host_docker) in [
+            (EngineAccess::Isolated, "none", false),
+            (EngineAccess::Host, "host", true),
+            (EngineAccess::Own, "own", false),
+        ] {
+            let definition = RunnerDefinition::new(
+                RunnerId::generate(),
+                Forge::GitHub,
+                RunnerScope::parse_url("https://github.com/otsobide/mindweaver").unwrap(),
+                RunnerName::new("builder").unwrap(),
+                RunnerLabels::default(),
+                RunnerLifecycle::Persistent,
+            )
+            .with_engine_access(access);
+            let runner = Runner::new(
+                definition,
+                ImageReference::new("ghcr.io/actions/actions-runner:latest").unwrap(),
+                RunnerStatus::Running,
+                UNIX_EPOCH,
+            );
+
+            let answered = serde_json::to_value(RunnerResponse::from(&runner)).unwrap();
+
+            assert_eq!(answered["docker"], docker);
+            assert_eq!(answered["host_docker"], host_docker, "{docker}");
+        }
     }
 
     #[test]

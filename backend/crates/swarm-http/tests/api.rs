@@ -263,6 +263,67 @@ async fn gives_a_runner_the_hosts_docker_only_when_asked() {
 }
 
 #[tokio::test]
+async fn gives_a_runner_the_docker_it_is_asked_and_answers_which() {
+    let panel = panel();
+
+    for (docker, host_docker) in [("none", false), ("host", true), ("own", false)] {
+        let mut asking = runner("https://github.com/otsobide/mindweaver", docker);
+        asking["docker"] = json!(docker);
+
+        let given = panel.post("/api/runners", Some(asking)).await;
+        let id = given.body["id"].as_str().unwrap().to_owned();
+        let shown = panel.get(&format!("/api/runners/{id}")).await;
+
+        assert_eq!(given.status, StatusCode::CREATED, "{docker}");
+        assert_eq!(given.body["docker"], docker);
+        assert_eq!(given.body["host_docker"], host_docker, "{docker}");
+        assert_eq!(shown.body["docker"], docker);
+    }
+    let unasked = panel
+        .created("https://github.com/otsobide/mindweaver", "unasked")
+        .await;
+    assert_eq!(unasked["docker"], "none");
+}
+
+#[tokio::test]
+async fn answers_the_docker_asked_for_as_host_docker_too() {
+    let panel = panel();
+    let mut asking = runner("https://github.com/otsobide/mindweaver", "given");
+    asking["host_docker"] = json!(true);
+
+    let given = panel.post("/api/runners", Some(asking)).await;
+
+    assert_eq!(given.status, StatusCode::CREATED);
+    assert_eq!(given.body["docker"], "host");
+}
+
+#[tokio::test]
+async fn refuses_a_docker_it_does_not_know_and_two_that_disagree() {
+    let panel = panel();
+    let mut unknown = runner("https://github.com/otsobide/mindweaver", "unknown");
+    unknown["docker"] = json!("podman");
+    let mut disagreeing = runner("https://github.com/otsobide/mindweaver", "disagreeing");
+    disagreeing["docker"] = json!("own");
+    disagreeing["host_docker"] = json!(true);
+
+    let unknown = panel.post("/api/runners", Some(unknown)).await;
+    let disagreeing = panel.post("/api/runners", Some(disagreeing)).await;
+
+    assert_eq!(unknown.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(unknown.body["field"], "engine access");
+    assert_eq!(
+        unknown.body["error"],
+        "invalid engine access: `podman` is not none, host or own"
+    );
+    assert_eq!(disagreeing.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        disagreeing.body["error"],
+        "`docker` is `own` and `host_docker` is `true`, which do not say the same: leave `host_docker` out, or have it agree"
+    );
+    assert_eq!(panel.get("/api/runners").await.body, json!([]));
+}
+
+#[tokio::test]
 async fn gives_a_runner_the_hosts_gpus_only_when_asked() {
     let panel = panel();
     let mut asking = runner("https://github.com/otsobide/mindweaver", "gpu");

@@ -67,6 +67,9 @@ async fn create(
     body: Result<Json<CreateRunnerRequest>, JsonRejection>,
 ) -> Result<impl IntoResponse, ApiError> {
     let Json(request) = body.map_err(|rejection| ApiError::Malformed(rejection.body_text()))?;
+    if let Some(contradiction) = request.contradiction() {
+        return Err(ApiError::Malformed(contradiction));
+    }
     let runner = service.create(request.into_command()?).await?;
     let location = format!("/api/runners/{}", runner.id());
     Ok((

@@ -41,7 +41,8 @@ Tests that need a Docker engine are marked `#[ignore]`, so `cargo test`
 passes anywhere; `make test/backend` and CI run them with
 `--include-ignored`. They run `busybox:1.37` containers that sleep,
 which is enough to see a container created, started, stopped, listed and
-removed, and they remove every container they create.
+removed, or that write lines, to see their logs read and followed, and
+they remove every container they create.
 
 Worth knowing about:
 
@@ -53,15 +54,21 @@ Worth knowing about:
   hides the token from the runner, and exits as a runner that could not
   register when it cannot, even stopped while it tries.
 - `swarm-docker/tests/docker_runtime.rs` runs the Docker runtime against
-  the engine.
+  the engine; a runner's log followed with a container writing a line a
+  second: its earlier lines, then new ones as they come, its end when
+  the container stops, and, started again, the new run's lines and
+  none of the old.
 - `swarm-http/tests/` drives the router with requests, against the
   in-memory runtime; `hosts.rs` there, with requests sent to names the
-  panel is not served as, and from pages of other sites.
+  panel is not served as, and from pages of other sites; `logs.rs`, a
+  runner's log followed as server-sent events, read as they arrive while
+  the test has the runner log lines, picked up after where a client got
+  to, ended by the server's shutdown, and downloaded.
 - `swarm-server/tests/server.rs` starts the binary as a process: that it
   reads its environment, refuses bad settings and an unreachable Docker,
   refuses what is sent to another name, checks a panel's health when
-  run as `healthcheck`, stops cleanly on SIGTERM, and never logs a
-  runner's token.
+  run as `healthcheck`, stops cleanly on SIGTERM, even with a runner's
+  log followed, and never logs a runner's token.
 
 ### The web panel
 
@@ -115,7 +122,7 @@ panel.
 | `filters.spec.ts`     | Runners racked by owner; searching, and filtering by owner, repository, status and label; no match, and clearing. |
 | `statuses.spec.ts`    | A runner that cannot register, shown as one and stopped rather than restarted, and a runner finishing its one job. |
 | `persistence.spec.ts` | Runners outliving the panel: restarted, it finds them again.                                                      |
-| `logs.spec.ts`        | A runner's logs from its row: what its container wrote, kept current while open, and why a runner failed.         |
+| `logs.spec.ts`        | A runner's logs from its row: what its container wrote, each line within a second of its writing it, with its time; started again, the new run's lines, none repeated; the whole log downloaded; and why a runner failed. |
 
 **The stand-in runner image** is laid out like GitHub's (a `runner`
 user, `/home/runner`, `config.sh` and `run.sh`), so the panel's own

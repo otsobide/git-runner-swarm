@@ -1,7 +1,7 @@
 //! What a runner logs: the lines the runner, and the jobs it runs, write
 //! to their output.
 
-use crate::InvalidValue;
+use crate::{InvalidValue, LogTime};
 
 /// How many of a runner's latest log lines to read: a bounded number, so
 /// that reading a log never means reading all of it.
@@ -76,27 +76,46 @@ impl LogStream {
     }
 }
 
-/// One line of a runner's log, without its line break.
+/// One line of a runner's log, without its line break, and when it was
+/// logged if the engine says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogLine {
     stream: LogStream,
     text: String,
+    time: Option<LogTime>,
 }
 
 impl LogLine {
+    /// A line of no known time.
     pub fn new(stream: LogStream, text: impl Into<String>) -> Self {
         Self {
             stream,
             text: text.into(),
+            time: None,
         }
+    }
+
+    /// The line, logged at `time`.
+    #[must_use]
+    pub fn with_time(mut self, time: LogTime) -> Self {
+        self.time = Some(time);
+        self
     }
 
     pub fn stream(&self) -> LogStream {
         self.stream
     }
 
+    /// The text as the runner wrote it, with nothing of the engine's
+    /// added: its time is [`LogLine::time`].
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// When the line was logged, as the engine recorded it; `None` when
+    /// the engine records no time, or did not give one for this line.
+    pub fn time(&self) -> Option<LogTime> {
+        self.time
     }
 }
 
@@ -159,5 +178,17 @@ mod tests {
 
         assert_eq!(line.stream(), LogStream::Err);
         assert_eq!(line.text(), "Http response code: NotFound");
+        assert_eq!(line.time(), None);
+    }
+
+    #[test]
+    fn holds_when_a_line_was_logged_apart_from_its_text() {
+        let time = LogTime::parse("2026-11-10T07:07:20.123456789Z").unwrap();
+
+        let line = LogLine::new(LogStream::Out, "Listening for Jobs").with_time(time);
+
+        assert_eq!(line.text(), "Listening for Jobs");
+        assert_eq!(line.time(), Some(time));
+        assert_ne!(line, LogLine::new(LogStream::Out, "Listening for Jobs"));
     }
 }

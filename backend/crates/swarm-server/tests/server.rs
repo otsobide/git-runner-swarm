@@ -8,7 +8,7 @@ use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_git-runner-swarm");
 
@@ -98,6 +98,27 @@ impl Server {
             .unwrap();
         assert!(sent.success());
         self.child.wait().unwrap()
+    }
+
+    /// Sends SIGTERM, and waits for the server to exit, for `limit` at
+    /// most: a server that is still serving then has failed to stop.
+    fn stopped_within(&mut self, limit: Duration) -> ExitStatus {
+        let sent = Command::new("kill")
+            .args(["-TERM", &self.child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+        let asked = Instant::now();
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return status;
+            }
+            assert!(
+                asked.elapsed() < limit,
+                "still serving {limit:?} after it was asked to stop"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 
     fn logged(&self, text: &str) -> bool {
@@ -368,5 +389,42 @@ fn stops_cleanly_when_terminated() {
     assert!(status.success(), "{status}");
     thread::sleep(Duration::from_millis(100));
     assert!(server.logged("stopping"));
+    assert!(server.logged("stopped"));
+}
+
+#[test]
+fn stops_promptly_when_terminated_with_a_runners_log_followed() {
+    let mut server = Server::start(&[]);
+    let runner =
+        r#"{"url":"https://github.com/otsobide/mindweaver","name":"builder","token":"AESOHC2S"}"#;
+    let (_, created) = server.request("POST", "/api/runners", Some(runner));
+    let id = created.split('"').nth(3).unwrap().to_owned();
+
+    // A log followed, which the server would go on sending for as long as
+    // the runner runs.
+    let mut following = TcpStream::connect(&server.address).unwrap();
+    following
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    write!(
+        following,
+        "GET /api/runners/{id}/logs/stream HTTP/1.1\r\nHost: {}\r\n\r\n",
+        server.address
+    )
+    .unwrap();
+    let mut read = Vec::new();
+    while !String::from_utf8_lossy(&read).contains("event: ready") {
+        let mut chunk = [0; 1024];
+        let got = following.read(&mut chunk).unwrap();
+        assert!(got > 0, "{}", String::from_utf8_lossy(&read));
+        read.extend_from_slice(&chunk[..got]);
+    }
+
+    let status = server.stopped_within(Duration::from_secs(5));
+
+    assert!(status.success(), "{status}");
+    let mut rest = String::new();
+    following.read_to_string(&mut rest).unwrap();
+    assert!(!rest.contains("event: end"), "{rest}");
     assert!(server.logged("stopped"));
 }

@@ -16,10 +16,12 @@ use std::io::IsTerminal;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use axum::Extension;
 use swarm_application::ports::{RunnerImage, RunnerRuntime};
 use swarm_application::{RunnerImages, RunnerService};
 use swarm_docker::{DockerRuntime, EngineSocket, local_socket, socket_group};
 use swarm_github::GitHubOfficialImage;
+use swarm_http::Shutdown;
 use swarm_memory::InMemoryRuntime;
 use tokio::net::TcpListener;
 use tower_http::trace::TraceLayer;
@@ -110,11 +112,15 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let config = Config::from_lookup(|name| std::env::var(name).ok())?;
 
     let service = Arc::new(RunnerService::new(runtime(&config).await?, images(&config)));
+    // What stops the server ends the logs it serves followed, which would
+    // otherwise keep it from ever finishing what it serves.
+    let stopping = Shutdown::on(shutdown());
     let router = swarm_http::router(
         service,
         config.web_dir.as_deref(),
         config.allowed_hosts.clone(),
     )
+    .layer(Extension(stopping.clone()))
     .layer(TraceLayer::new_for_http());
     if !config.allowed_hosts.is_empty() {
         tracing::info!(
@@ -126,7 +132,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let listener = TcpListener::bind(config.listen).await?;
     tracing::info!(address = %listener.local_addr()?, "serving the panel");
     axum::serve(listener, router)
-        .with_graceful_shutdown(shutdown())
+        .with_graceful_shutdown(stopping.requested())
         .await?;
     tracing::info!("stopped");
     Ok(())
@@ -190,8 +196,9 @@ fn images(config: &Config) -> RunnerImages {
 }
 
 /// Resolves when the panel is asked to stop: Ctrl-C, or the SIGTERM
-/// `docker stop` sends. Requests under way are finished first; runners
-/// are left as they are, running on without the panel.
+/// `docker stop` sends. Requests under way are finished first, and logs
+/// followed are ended; runners are left as they are, running on without
+/// the panel.
 async fn shutdown() {
     let interrupt = async {
         if let Err(error) = tokio::signal::ctrl_c().await {

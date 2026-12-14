@@ -27,6 +27,8 @@ const {
   stop,
   remove,
   dismissNotice,
+  refreshImages,
+  pullImage,
 } = useRunners(props.gateway)
 
 const groups = computed(() => groupByOwner(shown.value))
@@ -37,6 +39,8 @@ const newRunnerButton = ref<HTMLButtonElement | null>(null)
 function openPanel() {
   announcement.value = null
   creating.value = true
+  // What Docker has of the images may have changed since they were loaded.
+  void refreshImages()
 }
 
 /** Closes the panel, handing focus back to the button that opened it. */
@@ -129,7 +133,14 @@ async function created(runner: Runner) {
       </div>
     </main>
 
-    <CreateRunnerPanel v-if="creating" :images="images" :create="create" @created="created" @close="closePanel" />
+    <CreateRunnerPanel
+      v-if="creating"
+      :images="images"
+      :create="create"
+      :pull-image="pullImage"
+      @created="created"
+      @close="closePanel"
+    />
     <RunnerLogs v-if="viewing" :runner="viewing" :gateway="gateway" @close="closeLogs" />
   </div>
 </template>

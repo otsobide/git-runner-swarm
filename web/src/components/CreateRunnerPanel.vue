@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, useId } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from 'vue'
 
 import { GatewayError } from '../core/gateway'
 import type { Lifecycle, NewRunner, Runner, RunnerImage } from '../core/runner'
@@ -8,6 +8,12 @@ const props = defineProps<{
   images: RunnerImage[]
   /** Creates the runner; fails as the gateway does when it cannot. */
   create: (runner: NewRunner) => Promise<Runner>
+  /**
+   * Has an image pulled, and answers it once its pull has ended, as it
+   * then is; fails as the gateway does when the pull cannot be asked for.
+   * Meanwhile `images` says how far along the pull is.
+   */
+  pullImage: (key: string) => Promise<RunnerImage>
 }>()
 const emit = defineEmits<{ created: [Runner]; close: [] }>()
 
@@ -45,13 +51,95 @@ const id = useId()
 
 const chosenImage = computed(() => props.images.find((image) => image.key === form.image))
 
+/** The chosen image's pull, while it is under way. */
+const pulling = computed(() => {
+  const pull = chosenImage.value?.pull
+  return pull?.status === 'pulling' ? pull : null
+})
+/** Why a pull this form asked for could not be asked for, or what came of one that left nothing. */
+const pullProblem = ref<string | null>(null)
+/** Why the chosen image is not pulled, when its last pull failed. */
+const pullFailure = computed(() => {
+  if (pullProblem.value !== null) return pullProblem.value
+  const pull = chosenImage.value?.pull
+  return pull?.status === 'failed' ? sentence(pull.error) : null
+})
+/** Whether an update this form asked for has ended well. */
+const updated = ref(false)
+/**
+ * What a screen reader is told of a pull: that it began, each quarter it
+ * passes, not every step the bar takes, and that an update is done. Said
+ * in one place that is there all along, as what is announced must be.
+ */
+const pullAnnouncement = computed(() => {
+  if (pulling.value === null) return updated.value ? 'The image is up to date.' : ''
+  const quarter = Math.floor((pulling.value.progress ?? 0) / 25) * 25
+  return quarter === 0 ? 'Pulling the image.' : `Pulling the image: ${quarter}%.`
+})
+let closed = false
+
 onMounted(() => firstField.value?.focus())
+onBeforeUnmount(() => {
+  closed = true
+})
+
+// The images may come to be known only once the form is open.
+watch(
+  () => props.images,
+  (images) => {
+    if (form.image === '' && images[0] !== undefined) form.image = images[0].key
+  },
+)
+// What was said of one image's pull is not said of another's.
+watch(
+  () => form.image,
+  () => {
+    pullProblem.value = null
+    updated.value = false
+  },
+)
+
+/** Has an image pulled, and answers it once its pull has ended, as it then is. */
+async function pull(image: RunnerImage): Promise<RunnerImage> {
+  pullProblem.value = null
+  updated.value = false
+  const pulled = await props.pullImage(image.key)
+  // Ended, with neither the image nor a reason: the panel's server forgot the pull.
+  if (!pulled.present && pulled.pull === null) {
+    pullProblem.value = 'The pull stopped before the image was there: the panel’s server may have been restarted.'
+  }
+  return pulled
+}
+
+/**
+ * Whether a runner can be created from the chosen image now: at once
+ * when Docker has it, or once it is pulled, when Docker lacks it or is
+ * pulling it already. A form closed meanwhile creates nothing.
+ */
+async function imageIsThere(): Promise<boolean> {
+  const image = chosenImage.value
+  if (image === undefined || (image.present && pulling.value === null)) return true
+  return (await pull(image)).present && !closed
+}
+
+/** Has the chosen image pulled again, for what its tag names by now. */
+async function updateImage() {
+  const image = chosenImage.value
+  if (image === undefined) return
+  try {
+    const pulled = await pull(image)
+    updated.value = pulled.present && pulled.pull === null
+  } catch (error) {
+    pullProblem.value = sentence(error instanceof Error ? error.message : String(error))
+  }
+}
 
 async function submit() {
   pending.value = true
   formError.value = null
   for (const field of Object.keys(fieldErrors) as Field[]) delete fieldErrors[field]
   try {
+    if (!(await imageIsThere())) return
     const asked: NewRunner = {
       url: form.url,
       token: form.token,
@@ -266,14 +354,56 @@ function sentence(message: string): string {
           </select>
           <p v-if="fieldErrors.image" class="error" role="alert">{{ fieldErrors.image }}</p>
         </div>
-        <p v-if="chosenImage" class="hint">
-          Runs <code>{{ chosenImage.image }}</code>, pulled first if Docker does not have it.
-        </p>
+        <div v-if="chosenImage" class="image">
+          <p v-if="chosenImage.present" class="hint">
+            Runs <code>{{ chosenImage.image }}</code>, which Docker has.
+          </p>
+          <p v-else class="hint">
+            Runs <code>{{ chosenImage.image }}</code>, which Docker does not have yet. <strong>Create runner</strong>
+            pulls it first, which takes a few minutes the first time.
+          </p>
+
+          <div v-if="pulling" class="pull">
+            <label :for="`${id}-pull`">
+              {{ pulling.progress === null ? 'Pulling the image…' : `Pulling the image: ${pulling.progress}%` }}
+            </label>
+            <progress :id="`${id}-pull`" max="100" :value="pulling.progress ?? undefined" />
+            <p class="hint">Closing this form does not stop the pull.</p>
+          </div>
+          <p v-else-if="pullFailure" class="error" role="alert">
+            {{ pullFailure }}
+            <template v-if="chosenImage.present">
+              Runners are still created from the image Docker has. Choose Update image to try again.
+            </template>
+            <template v-else>
+              Check that this host reaches the image’s registry, then choose Create runner to try again.
+            </template>
+          </p>
+          <p v-else-if="updated" class="hint" aria-hidden="true">The image is up to date.</p>
+
+          <div v-if="chosenImage.present && !pulling" class="update">
+            <button
+              class="button"
+              type="button"
+              :disabled="pending"
+              :aria-describedby="`${id}-update-hint`"
+              @click="updateImage"
+            >
+              Update image
+            </button>
+            <p :id="`${id}-update-hint`" class="hint">
+              Pulls the image again, for what its tag names by now. Runners already created keep the image they were
+              created from, until they are deleted and created again.
+            </p>
+          </div>
+
+          <p class="visually-hidden" role="status">{{ pullAnnouncement }}</p>
+        </div>
         <p v-if="images.length <= 1 && fieldErrors.image" class="error" role="alert">{{ fieldErrors.image }}</p>
 
         <div class="buttons">
           <button class="button button--primary" type="submit" :disabled="pending">
-            {{ pending ? 'Creating runner…' : 'Create runner' }}
+            {{ pending ? (pulling ? 'Pulling the image…' : 'Creating runner…') : 'Create runner' }}
           </button>
           <button class="button" type="button" @click="emit('close')">Cancel</button>
         </div>
@@ -388,6 +518,61 @@ select[aria-invalid='true'] {
   display: flex;
   gap: var(--space-2);
   margin-top: var(--space-6);
+}
+
+.image,
+.pull,
+.update {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.update {
+  justify-items: start;
+}
+
+/* The bar is steel and ink, like everything that is not a status lamp. */
+progress {
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 0.5rem;
+  overflow: hidden;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-control);
+  background: var(--field);
+}
+
+progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+progress::-webkit-progress-value {
+  background: var(--ink-soft);
+}
+
+progress::-moz-progress-bar {
+  background: var(--ink-soft);
+}
+
+/* How far along is not known yet: a band that moves says only that the pull goes on. */
+progress:indeterminate {
+  background: linear-gradient(90deg, var(--field) 40%, var(--ink-soft) 40% 60%, var(--field) 60%) 0 0 / 300% 100%;
+  animation: sweep 1.8s linear infinite;
+}
+
+progress:indeterminate::-moz-progress-bar {
+  background: transparent;
+}
+
+@keyframes sweep {
+  from {
+    background-position: 100% 0;
+  }
+
+  to {
+    background-position: 0 0;
+  }
 }
 
 @keyframes slide-in {

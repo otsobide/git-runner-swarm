@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import App from './App.vue'
 import { GatewayError } from './core/gateway'
-import { POLL_EVERY_MS } from './state/useRunners'
+import { IMAGE_POLL_EVERY_MS, POLL_EVERY_MS } from './state/useRunners'
 import { aRunner, FakeGateway } from './testing/fakeGateway'
 
 let panel: VueWrapper | null = null
@@ -231,5 +231,118 @@ describe('the panel', () => {
       await vi.advanceTimersByTimeAsync(POLL_EVERY_MS)
       expect(wrapper.find('[role="alert"]').exists()).toBe(false)
     })
+  })
+
+  describe('with an image Docker does not have', () => {
+    beforeEach(() => vi.useFakeTimers())
+    afterEach(() => vi.useRealTimers())
+
+    /** The panel over a gateway whose image Docker lacks, its form open and filled in for a runner named tester. */
+    async function formFilled() {
+      const gateway = fleet()
+      const image = gateway.images[0]!
+      image.present = false
+      const wrapper = await open(gateway)
+      await clickButton(wrapper, 'New runner')
+      await wrapper.find('input[type="url"]').setValue('https://github.com/acme/site')
+      await wrapper.find('input[type="password"]').setValue('AESOHC2S')
+      await wrapper.findAll('[role="dialog"] input[type="text"]')[0]!.setValue('tester')
+      const created = () => gateway.calls.filter((call) => call.startsWith('create'))
+      return { gateway, image, wrapper, created }
+    }
+
+    it('pulls the image from the form, showing how far along, then creates the runner', async () => {
+      const { gateway, image, wrapper, created } = await formFilled()
+      expect(wrapper.find('[role="dialog"]').text()).toContain('which Docker does not have yet')
+
+      await wrapper.find('[role="dialog"] form').trigger('submit')
+      await flushPromises()
+      expect(gateway.calls).toContain('pull github-official')
+      expect(wrapper.find('[role="dialog"] progress').attributes('value')).toBeUndefined()
+      expect(created()).toEqual([])
+
+      image.pull = { status: 'pulling', progress: 55 }
+      await vi.advanceTimersByTimeAsync(IMAGE_POLL_EVERY_MS)
+      expect(wrapper.find('[role="dialog"] progress').attributes('value')).toBe('55')
+      expect(wrapper.find('[role="dialog"]').text()).toContain('Pulling the image: 55%')
+      expect(created()).toEqual([])
+
+      Object.assign(image, { present: true, pull: null })
+      await vi.advanceTimersByTimeAsync(IMAGE_POLL_EVERY_MS)
+      expect(created()).toEqual(['create tester'])
+      expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+      expect(racks(wrapper)[0]).toEqual({ owner: 'acme', runners: ['tester', 'deployer'] })
+    })
+
+    it('goes on pulling with the form closed, and shows the pull when the form is opened again', async () => {
+      const { image, wrapper, created } = await formFilled()
+      await wrapper.find('[role="dialog"] form').trigger('submit')
+      await flushPromises()
+
+      await clickButton(wrapper, 'Cancel')
+      expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+      image.pull = { status: 'pulling', progress: 70 }
+      await vi.advanceTimersByTimeAsync(IMAGE_POLL_EVERY_MS)
+
+      await clickButton(wrapper, 'New runner')
+      expect(wrapper.find('[role="dialog"] progress').attributes('value')).toBe('70')
+
+      Object.assign(image, { present: true, pull: null })
+      await vi.advanceTimersByTimeAsync(IMAGE_POLL_EVERY_MS)
+      expect(wrapper.find('[role="dialog"] progress').exists()).toBe(false)
+      expect(wrapper.find('[role="dialog"]').text()).toContain('which Docker has')
+      // The form that asked for the runner was closed: none is created behind its back.
+      expect(created()).toEqual([])
+    })
+
+    it('says why the pull failed, and creates nothing', async () => {
+      const { image, wrapper, created } = await formFilled()
+      await wrapper.find('[role="dialog"] form').trigger('submit')
+      await flushPromises()
+
+      image.pull = { status: 'failed', error: 'the image could not be pulled: error from registry: denied' }
+      await vi.advanceTimersByTimeAsync(IMAGE_POLL_EVERY_MS)
+
+      expect(wrapper.find('[role="dialog"] [role="alert"]').text()).toContain(
+        'The image could not be pulled: error from registry: denied.',
+      )
+      expect(wrapper.find('[role="dialog"] button[type="submit"]').text()).toBe('Create runner')
+      expect(created()).toEqual([])
+    })
+  })
+
+  it('asks what Docker has of the images again each time the form is opened', async () => {
+    const gateway = fleet()
+    const wrapper = await open(gateway)
+    const asked = () => gateway.calls.filter((call) => call === 'images').length
+    expect(asked()).toBe(1)
+
+    gateway.images[0]!.present = false
+    await clickButton(wrapper, 'New runner')
+
+    expect(asked()).toBe(2)
+    expect(wrapper.find('[role="dialog"]').text()).toContain('which Docker does not have yet')
+  })
+
+  it('updates the image from the form, and says when it is up to date', async () => {
+    vi.useFakeTimers()
+    try {
+      const gateway = fleet()
+      const image = gateway.images[0]!
+      const wrapper = await open(gateway)
+      await clickButton(wrapper, 'New runner')
+
+      await clickButton(wrapper, 'Update image')
+      expect(gateway.calls).toContain('pull github-official')
+      expect(wrapper.find('[role="dialog"] progress').exists()).toBe(true)
+
+      image.pull = null
+      await vi.advanceTimersByTimeAsync(IMAGE_POLL_EVERY_MS)
+
+      expect(wrapper.find('[role="dialog"]').text()).toContain('The image is up to date.')
+      expect(wrapper.find('[role="dialog"] progress').exists()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

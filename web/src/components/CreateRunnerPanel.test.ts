@@ -6,8 +6,12 @@ import type { NewRunner, Runner, RunnerImage } from '../core/runner'
 import { aRunner, officialImage } from '../testing/fakeGateway'
 import CreateRunnerPanel from './CreateRunnerPanel.vue'
 
-function panel(create: (runner: NewRunner) => Promise<Runner>, images: RunnerImage[] = [officialImage]) {
-  return mount(CreateRunnerPanel, { props: { images, create }, attachTo: document.body })
+function panel(
+  create: (runner: NewRunner) => Promise<Runner>,
+  images: RunnerImage[] = [officialImage],
+  pullImage: (key: string) => Promise<RunnerImage> = async () => officialImage,
+) {
+  return mount(CreateRunnerPanel, { props: { images, create, pullImage }, attachTo: document.body })
 }
 
 async function fill(wrapper: ReturnType<typeof panel>) {
@@ -232,5 +236,290 @@ describe('CreateRunnerPanel', () => {
 
     expect(wrapper.emitted('close')).toHaveLength(2)
     wrapper.unmount()
+  })
+
+  describe('its image', () => {
+    const absent: RunnerImage = { ...officialImage, present: false }
+    const pullingAt = (progress: number | null, present = false): RunnerImage => ({
+      ...officialImage,
+      present,
+      pull: { status: 'pulling', progress },
+    })
+    const failed = (present = false): RunnerImage => ({
+      ...officialImage,
+      present,
+      pull: { status: 'failed', error: 'the image ghcr.io/actions/actions-runner:latest could not be pulled: denied' },
+    })
+
+    /**
+     * A form whose runners are created by `create`, and whose pulls go on
+     * until the test ends them with `end`, as the panel's state would:
+     * the image as it then is, answered and shown.
+     */
+    function pullingPanel(image: RunnerImage, create: (runner: NewRunner) => Promise<Runner> = async () => aRunner()) {
+      const pulls: string[] = []
+      let answer: (image: RunnerImage) => void = () => {}
+      const wrapper = panel(create, [image], (key) => {
+        pulls.push(key)
+        return new Promise((resolve) => (answer = resolve))
+      })
+      const show = (image: RunnerImage) => wrapper.setProps({ images: [image] })
+      const end = async (image: RunnerImage) => {
+        await show(image)
+        answer(image)
+        await flushPromises()
+      }
+      return { wrapper, pulls, show, end }
+    }
+
+    const button = (wrapper: ReturnType<typeof panel>, text: string) =>
+      wrapper.findAll('button').find((button) => button.text() === text)
+
+    it('says Docker has the image, and offers to update it', () => {
+      const wrapper = panel(async () => aRunner())
+
+      expect(wrapper.find('.image').text()).toContain('Runs ghcr.io/actions/actions-runner:latest, which Docker has.')
+      expect(button(wrapper, 'Update image')).toBeDefined()
+      expect(wrapper.find('progress').exists()).toBe(false)
+      wrapper.unmount()
+    })
+
+    it('says what updating the image does to the runners there are: nothing', () => {
+      const wrapper = panel(async () => aRunner())
+
+      const hint = wrapper.find(`[id="${button(wrapper, 'Update image')!.attributes('aria-describedby')}"]`)
+      expect(hint.text()).toContain('Pulls the image again')
+      expect(hint.text()).toContain('Runners already created keep the image they were created from')
+      wrapper.unmount()
+    })
+
+    it('says an image Docker lacks is pulled first, and has nothing to update', () => {
+      const wrapper = panel(async () => aRunner(), [absent])
+
+      expect(wrapper.find('.image').text()).toContain('which Docker does not have yet. Create runner pulls it first')
+      expect(button(wrapper, 'Update image')).toBeUndefined()
+      wrapper.unmount()
+    })
+
+    it('pulls an image Docker lacks before creating the runner, showing how far along the pull is', async () => {
+      const asked: NewRunner[] = []
+      const created = aRunner({ name: 'builder' })
+      const { wrapper, pulls, show, end } = pullingPanel(absent, async (runner) => {
+        asked.push(runner)
+        return created
+      })
+      const submit = wrapper.find('button[type="submit"]')
+
+      await fill(wrapper)
+      await wrapper.find('form').trigger('submit')
+      await show(pullingAt(null))
+
+      expect(pulls).toEqual(['github-official'])
+      const bar = wrapper.find('progress')
+      expect(labelled(wrapper, 'Pulling the image…').element).toBe(bar.element)
+      expect(bar.attributes('value')).toBeUndefined()
+      expect(submit.text()).toBe('Pulling the image…')
+      expect(submit.attributes('disabled')).toBeDefined()
+
+      await show(pullingAt(42))
+      expect(labelled(wrapper, 'Pulling the image: 42%').element).toBe(bar.element)
+      expect(bar.attributes('value')).toBe('42')
+      expect(bar.attributes('max')).toBe('100')
+      expect(asked).toEqual([])
+
+      await end(officialImage)
+      expect(asked).toHaveLength(1)
+      expect(asked[0]).toMatchObject({ name: 'builder', image: 'github-official' })
+      expect(wrapper.emitted('created')).toEqual([[created]])
+      expect(wrapper.find('progress').exists()).toBe(false)
+      wrapper.unmount()
+    })
+
+    it('tells a screen reader of a pull as it begins and by quarters, not at every step', async () => {
+      const { wrapper, show } = pullingPanel(absent)
+      const told = () => wrapper.find('.image [role="status"]').text()
+
+      expect(told()).toBe('')
+      await show(pullingAt(null))
+      expect(told()).toBe('Pulling the image.')
+      await show(pullingAt(24))
+      expect(told()).toBe('Pulling the image.')
+      await show(pullingAt(25))
+      expect(told()).toBe('Pulling the image: 25%.')
+      await show(pullingAt(49))
+      expect(told()).toBe('Pulling the image: 25%.')
+      await show(pullingAt(99))
+      expect(told()).toBe('Pulling the image: 75%.')
+      wrapper.unmount()
+    })
+
+    it('says why a pull failed, in Docker’s words, and pulls again when asked again', async () => {
+      const asked: NewRunner[] = []
+      const { wrapper, pulls, show, end } = pullingPanel(absent, async (runner) => {
+        asked.push(runner)
+        return aRunner()
+      })
+      const submit = wrapper.find('button[type="submit"]')
+
+      await fill(wrapper)
+      await wrapper.find('form').trigger('submit')
+      await show(pullingAt(10))
+      await end(failed())
+
+      const alert = wrapper.find('.image [role="alert"]')
+      expect(alert.text()).toContain('The image ghcr.io/actions/actions-runner:latest could not be pulled: denied.')
+      expect(alert.text()).toContain('then choose Create runner to try again.')
+      expect(asked).toEqual([])
+      expect(wrapper.emitted('created')).toBeUndefined()
+      expect(submit.text()).toBe('Create runner')
+      expect(submit.attributes('disabled')).toBeUndefined()
+
+      await wrapper.find('form').trigger('submit')
+      await show(pullingAt(null))
+      expect(pulls).toEqual(['github-official', 'github-official'])
+      expect(wrapper.find('.image [role="alert"]').exists()).toBe(false)
+      await end(officialImage)
+      expect(asked).toHaveLength(1)
+      wrapper.unmount()
+    })
+
+    it('says so when a pull could not be asked for', async () => {
+      const wrapper = panel(
+        async () => aRunner(),
+        [absent],
+        () => Promise.reject(new GatewayError('the container engine cannot be reached: no socket', 503, null)),
+      )
+
+      await fill(wrapper)
+      await wrapper.find('form').trigger('submit')
+      await flushPromises()
+
+      expect(wrapper.find('.form-error').text()).toBe('The container engine cannot be reached: no socket.')
+      expect(wrapper.emitted('created')).toBeUndefined()
+      wrapper.unmount()
+    })
+
+    it('says so when a pull ended with neither the image nor a reason', async () => {
+      const { wrapper, end } = pullingPanel(absent)
+
+      await fill(wrapper)
+      await wrapper.find('form').trigger('submit')
+      await end(absent)
+
+      expect(wrapper.find('.image [role="alert"]').text()).toContain('The pull stopped before the image was there')
+      expect(wrapper.emitted('created')).toBeUndefined()
+      wrapper.unmount()
+    })
+
+    it('shows a pull under way as it opens, and waits for it before creating a runner', async () => {
+      const asked: NewRunner[] = []
+      const { wrapper, pulls, end } = pullingPanel(pullingAt(30), async (runner) => {
+        asked.push(runner)
+        return aRunner()
+      })
+
+      expect(wrapper.find('progress').attributes('value')).toBe('30')
+      expect(wrapper.find('.pull').text()).toContain('Closing this form does not stop the pull.')
+
+      await fill(wrapper)
+      await wrapper.find('form').trigger('submit')
+      await flushPromises()
+      expect(pulls).toEqual(['github-official'])
+      expect(asked).toEqual([])
+
+      await end(officialImage)
+      expect(asked).toHaveLength(1)
+      wrapper.unmount()
+    })
+
+    it('creates no runner when it is closed while the image is pulled', async () => {
+      const asked: NewRunner[] = []
+      const { wrapper, end } = pullingPanel(absent, async (runner) => {
+        asked.push(runner)
+        return aRunner()
+      })
+
+      await fill(wrapper)
+      await wrapper.find('form').trigger('submit')
+      wrapper.unmount()
+      await end(officialImage)
+
+      expect(asked).toEqual([])
+    })
+
+    it('updates the image when asked, showing how far along, and says when it is up to date', async () => {
+      const { wrapper, pulls, show, end } = pullingPanel(officialImage)
+
+      await button(wrapper, 'Update image')!.trigger('click')
+      await show(pullingAt(60, true))
+
+      expect(pulls).toEqual(['github-official'])
+      expect(wrapper.find('progress').attributes('value')).toBe('60')
+      expect(button(wrapper, 'Update image')).toBeUndefined()
+      expect(wrapper.find('button[type="submit"]').attributes('disabled')).toBeUndefined()
+
+      await end(officialImage)
+      expect(wrapper.find('.image p[aria-hidden="true"]').text()).toBe('The image is up to date.')
+      expect(wrapper.find('.image [role="status"]').text()).toBe('The image is up to date.')
+      expect(button(wrapper, 'Update image')).toBeDefined()
+      expect(wrapper.emitted('created')).toBeUndefined()
+      wrapper.unmount()
+    })
+
+    it('says why an update failed, and that runners are still created from the image there is', async () => {
+      const { wrapper, end } = pullingPanel(officialImage)
+
+      await button(wrapper, 'Update image')!.trigger('click')
+      await end(failed(true))
+
+      const alert = wrapper.find('.image [role="alert"]')
+      expect(alert.text()).toContain('could not be pulled: denied.')
+      expect(alert.text()).toContain('Runners are still created from the image Docker has.')
+      expect(wrapper.find('.image').text()).not.toContain('The image is up to date.')
+      expect(button(wrapper, 'Update image')).toBeDefined()
+      wrapper.unmount()
+    })
+
+    it('says so beside the image when an update could not be asked for', async () => {
+      const wrapper = panel(
+        async () => aRunner(),
+        [officialImage],
+        () => Promise.reject(new GatewayError('the container engine cannot be reached: no socket', 503, null)),
+      )
+
+      await button(wrapper, 'Update image')!.trigger('click')
+      await flushPromises()
+
+      expect(wrapper.find('.image [role="alert"]').text()).toContain(
+        'The container engine cannot be reached: no socket.',
+      )
+      wrapper.unmount()
+    })
+
+    it('creates a runner from the image there is while it is not being updated, without pulling', async () => {
+      const asked: NewRunner[] = []
+      const { wrapper, pulls } = pullingPanel(failed(true), async (runner) => {
+        asked.push(runner)
+        return aRunner()
+      })
+
+      await fill(wrapper)
+      await wrapper.find('form').trigger('submit')
+      await flushPromises()
+
+      expect(pulls).toEqual([])
+      expect(asked).toHaveLength(1)
+      wrapper.unmount()
+    })
+
+    it('shows the image once the images are known, when they were not as it opened', async () => {
+      const wrapper = panel(async () => aRunner(), [])
+      expect(wrapper.find('.image').exists()).toBe(false)
+
+      await wrapper.setProps({ images: [absent] })
+
+      expect(wrapper.find('.image').text()).toContain('Runs ghcr.io/actions/actions-runner:latest')
+      wrapper.unmount()
+    })
   })
 })

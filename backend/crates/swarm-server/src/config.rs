@@ -4,7 +4,7 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use swarm_docker::GpuDevices;
+use swarm_docker::{DockerRuntime, GpuDevices};
 use swarm_domain::{AccessToken, ForgeAddress, ImageReference, InvalidValue};
 use swarm_github::{ApiAddress, GitHubTokenAccount};
 use swarm_http::{AllowedHosts, Password};
@@ -34,6 +34,10 @@ pub const DEFAULT_GITHUB_API: &str = ApiAddress::GITHUB;
 /// Where the GitHub the panel's token is of is, unless `GRS_GITHUB_URL`
 /// says otherwise.
 pub const DEFAULT_GITHUB_URL: &str = GitHubTokenAccount::GITHUB;
+
+/// The image runners given a Docker of their own run it from, unless
+/// `GRS_DIND_IMAGE` says otherwise.
+pub const DEFAULT_DIND_IMAGE: &str = DockerRuntime::DEFAULT_ENGINE_IMAGE;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -75,6 +79,10 @@ pub struct Config {
     /// of its runners have it. The token is used for those runners and
     /// no others.
     pub github_url: ForgeAddress,
+    /// `GRS_DIND_IMAGE`: the tag (or mirror) of Docker's image of its
+    /// engine in a container that runners given a Docker of their own run
+    /// it from.
+    pub dind_image: ImageReference,
 }
 
 /// Where runners run.
@@ -133,6 +141,38 @@ fn password(set: Option<String>) -> Result<Option<Password>, ConfigError> {
                 minimum: Password::MIN_LENGTH,
             }),
     }
+}
+
+/// The panel's account on GitHub, as `GRS_GITHUB_TOKEN`, `GRS_GITHUB_API`
+/// and `GRS_GITHUB_URL` say it: its token, if it has one, where GitHub's
+/// API is, and where the GitHub the token is of is. `variable` finds a
+/// variable that is set, and not empty.
+fn github(
+    variable: &impl Fn(&str) -> Option<String>,
+) -> Result<(Option<AccessToken>, ApiAddress, ForgeAddress), ConfigError> {
+    let token = variable("GRS_GITHUB_TOKEN")
+        .map(AccessToken::new)
+        .transpose()
+        .map_err(|error| ConfigError::InvalidToken {
+            variable: "GRS_GITHUB_TOKEN",
+            error,
+        })?;
+
+    let api = variable("GRS_GITHUB_API").unwrap_or_else(|| DEFAULT_GITHUB_API.to_owned());
+    let api = ApiAddress::parse(&api).ok_or(ConfigError::Invalid {
+        variable: "GRS_GITHUB_API",
+        value: api.clone(),
+        expected: "the address of GitHub's API, such as https://api.github.com or https://github.example.com/api/v3",
+    })?;
+
+    let url = variable("GRS_GITHUB_URL").unwrap_or_else(|| DEFAULT_GITHUB_URL.to_owned());
+    let url = ForgeAddress::parse(url.trim()).map_err(|_| ConfigError::Invalid {
+        variable: "GRS_GITHUB_URL",
+        value: url.clone(),
+        expected: "the address GitHub is at, such as https://github.com or https://github.example.com",
+    })?;
+
+    Ok((token, api, url))
 }
 
 impl Config {
@@ -213,30 +253,15 @@ impl Config {
 
         let password = password(lookup("GRS_PASSWORD"))?;
 
-        let github_token = variable("GRS_GITHUB_TOKEN")
-            .map(AccessToken::new)
-            .transpose()
-            .map_err(|error| ConfigError::InvalidToken {
-                variable: "GRS_GITHUB_TOKEN",
-                error,
-            })?;
+        let (github_token, github_api, github_url) = github(&variable)?;
 
-        let github_api =
-            variable("GRS_GITHUB_API").unwrap_or_else(|| DEFAULT_GITHUB_API.to_owned());
-        let github_api = ApiAddress::parse(&github_api).ok_or(ConfigError::Invalid {
-            variable: "GRS_GITHUB_API",
-            value: github_api.clone(),
-            expected: "the address of GitHub's API, such as https://api.github.com or https://github.example.com/api/v3",
+        let dind_image = ImageReference::new(
+            variable("GRS_DIND_IMAGE").unwrap_or_else(|| DEFAULT_DIND_IMAGE.to_owned()),
+        )
+        .map_err(|error| ConfigError::InvalidImage {
+            variable: "GRS_DIND_IMAGE",
+            error,
         })?;
-
-        let github_url =
-            variable("GRS_GITHUB_URL").unwrap_or_else(|| DEFAULT_GITHUB_URL.to_owned());
-        let github_url =
-            ForgeAddress::parse(github_url.trim()).map_err(|_| ConfigError::Invalid {
-                variable: "GRS_GITHUB_URL",
-                value: github_url.clone(),
-                expected: "the address GitHub is at, such as https://github.com or https://github.example.com",
-            })?;
 
         Ok(Self {
             listen,
@@ -251,6 +276,7 @@ impl Config {
             github_token,
             github_api,
             github_url,
+            dind_image,
         })
     }
 }
@@ -288,6 +314,7 @@ mod tests {
         assert_eq!(config.github_token, None);
         assert_eq!(config.github_api.to_string(), "https://api.github.com");
         assert_eq!(config.github_url.to_string(), "https://github.com");
+        assert_eq!(config.dind_image.as_str(), "docker:29-dind");
     }
 
     #[test]
@@ -305,6 +332,7 @@ mod tests {
             ("GRS_GITHUB_TOKEN", " ghp_EXAMPLE0TOKEN "),
             ("GRS_GITHUB_API", "https://github.example.com/api/v3/"),
             ("GRS_GITHUB_URL", "https://github.example.com"),
+            ("GRS_DIND_IMAGE", "mirror.lan/docker:29.10-dind"),
         ])
         .unwrap();
 
@@ -322,6 +350,7 @@ mod tests {
         assert_eq!(config.stop_timeout, 60);
         assert_eq!(config.runner_docker_socket, "/run/user/1000/docker.sock");
         assert_eq!(config.runner_gpus.to_string(), "/dev/dri,/dev/kfd");
+        assert_eq!(config.dind_image.as_str(), "mirror.lan/docker:29.10-dind");
         assert_eq!(config.password, Password::new("correct horse"));
         assert_eq!(
             config.github_token.as_ref().map(AccessToken::expose),
@@ -379,6 +408,7 @@ mod tests {
             ("GRS_GITHUB_API", "https://token@api.github.com"),
             ("GRS_GITHUB_URL", "github.com"),
             ("GRS_GITHUB_URL", "https://github.com/otsobide"),
+            ("GRS_DIND_IMAGE", "docker dind"),
         ] {
             let error = config(&[(variable, value)]).unwrap_err();
             assert!(error.to_string().starts_with(variable), "{error}");

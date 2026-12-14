@@ -28,8 +28,9 @@ const CPUS: &str = "git-runner-swarm.cpus";
 /// Since 0.2: the memory limit, as `MemoryLimit` writes it; none when
 /// missing.
 const MEMORY: &str = "git-runner-swarm.memory";
-/// Since 0.2: `host` when the runner's jobs are given the engine; isolated
-/// when missing.
+/// Since 0.2: `host` when the runner's jobs are given the host's engine,
+/// and since then `own` when they are given one of the runner's own;
+/// isolated when missing.
 const ENGINE: &str = "git-runner-swarm.engine";
 /// Since 0.3: `host` when the runner's jobs are given the host's GPUs;
 /// none when missing.
@@ -37,6 +38,13 @@ const GPU: &str = "git-runner-swarm.gpu";
 /// Since 0.4: `after-each-job` when the runner is replaced once it has
 /// finished its job; never replaced when missing.
 const REPLACE: &str = "git-runner-swarm.replace";
+
+/// What makes up the engine of a runner's own carries this label, set to
+/// the runner's id: the engine's container, the container that prepares
+/// its volumes, and the volumes. It is what they are found again by, to
+/// be removed with their runner. None of them carries [`MANAGED`]: none
+/// is a runner.
+pub(crate) const ENGINE_OF: &str = "git-runner-swarm.engine-of";
 
 /// Why a container's labels could not be read back into a runner's
 /// definition.
@@ -73,7 +81,7 @@ pub(crate) fn encode(runner: &RunnerDefinition) -> HashMap<String, String> {
     if let Some(memory) = limits.memory() {
         labels.insert(MEMORY.to_owned(), memory.to_string());
     }
-    if runner.engine_access().is_host() {
+    if runner.engine_access() != EngineAccess::Isolated {
         labels.insert(ENGINE.to_owned(), runner.engine_access().to_string());
     }
     if runner.gpu_access().is_host() {
@@ -83,6 +91,11 @@ pub(crate) fn encode(runner: &RunnerDefinition) -> HashMap<String, String> {
         labels.insert(REPLACE.to_owned(), runner.replacement().to_string());
     }
     labels
+}
+
+/// The labels of a part of the engine of the runner `id`'s own.
+pub(crate) fn engine_of(id: RunnerId) -> HashMap<String, String> {
+    HashMap::from([(ENGINE_OF.to_owned(), id.to_string())])
 }
 
 /// The definition a runner's container carries in its labels.
@@ -231,6 +244,16 @@ mod tests {
         let labels = encode(&definition);
 
         assert_eq!(labels.get(ENGINE).map(String::as_str), Some("host"));
+        assert_eq!(decode(&labels).unwrap(), definition);
+    }
+
+    #[test]
+    fn reads_back_a_runner_given_an_engine_of_its_own() {
+        let definition = definition().with_engine_access(EngineAccess::Own);
+
+        let labels = encode(&definition);
+
+        assert_eq!(labels.get(ENGINE).map(String::as_str), Some("own"));
         assert_eq!(decode(&labels).unwrap(), definition);
     }
 

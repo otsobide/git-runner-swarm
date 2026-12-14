@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref, useId } from 'vue'
 
 import { GatewayError } from '../core/gateway'
-import type { Lifecycle, NewRunner, Runner, RunnerImage } from '../core/runner'
+import type { DockerAccess, Lifecycle, NewRunner, Runner, RunnerImage } from '../core/runner'
 
 const props = defineProps<{
   images: RunnerImage[]
@@ -36,7 +36,7 @@ const form = reactive({
   lifecycle: 'persistent' as Lifecycle,
   cpus: '',
   memory: '',
-  hostDocker: false,
+  docker: 'none' as DockerAccess,
   hostGpu: false,
   image: props.images[0]?.key ?? '',
   replace: false,
@@ -67,7 +67,7 @@ async function submit() {
     // A limit left blank is no limit.
     if (form.cpus.trim() !== '') asked.cpus = form.cpus.trim()
     if (form.memory.trim() !== '') asked.memory = form.memory.trim()
-    if (form.hostDocker) asked.host_docker = true
+    if (form.docker !== 'none') asked.docker = form.docker
     if (form.hostGpu) asked.host_gpu = true
     // Only a runner taking one job is replaced, and only by a panel with an account.
     if (form.replace && form.lifecycle === 'ephemeral' && props.account) asked.replace = true
@@ -256,12 +256,31 @@ function sentence(message: string): string {
         <fieldset class="field">
           <legend>Docker</legend>
           <label class="choice">
-            <input v-model="form.hostDocker" type="checkbox" :aria-describedby="`${id}-docker-hint`" />
+            <input v-model="form.docker" type="radio" name="docker" value="none" />
             <span>
-              <strong>Give its jobs this host’s Docker</strong>
-              <span :id="`${id}-docker-hint`" class="hint">
-                So they can build images and run containers. They then control this host as root does: only for
-                repositories whose every workflow you trust.
+              <strong>No Docker</strong>
+              <span class="hint">Its jobs cannot build images or run containers.</span>
+            </span>
+          </label>
+          <label class="choice">
+            <input v-model="form.docker" type="radio" name="docker" value="own" />
+            <span>
+              <strong>A Docker of its own</strong>
+              <span class="hint">
+                An engine beside the runner, for its jobs alone, deleted with it: they can build images, run
+                containers, and use <code>container:</code> and <code>services:</code>. Every such runner pulls its
+                images anew. The engine runs privileged: it keeps jobs out of this host’s containers, not off this
+                host, so still only for workflows you trust.
+              </span>
+            </span>
+          </label>
+          <label class="choice">
+            <input v-model="form.docker" type="radio" name="docker" value="host" />
+            <span>
+              <strong>This host’s Docker</strong>
+              <span class="hint">
+                Its jobs use the engine this host runs on, and every container and image on it. They then control
+                this host as root does: only for repositories whose every workflow you trust.
               </span>
             </span>
           </label>

@@ -7,6 +7,6 @@ mod runner_runtime;
 
 pub use forge_account::{ForgeAccount, ForgeError, ForgeRunner};
 pub use runner_image::{
-    EnvironmentVariable, LaunchSpec, RestartPolicy, RunnerActivity, RunnerImage,
+    EnvironmentVariable, LaunchSpec, OwnEngine, RestartPolicy, RunnerActivity, RunnerImage,
 };
 pub use runner_runtime::{RunnerRuntime, RuntimeError};

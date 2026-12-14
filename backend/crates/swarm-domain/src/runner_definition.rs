@@ -49,7 +49,8 @@ impl RunnerDefinition {
         self
     }
 
-    /// The same runner, its jobs given `access` to the engine it runs on.
+    /// The same runner, its jobs given `access` to an engine: the one it
+    /// runs on, or one of its own.
     #[must_use]
     pub fn with_engine_access(mut self, access: EngineAccess) -> Self {
         self.engine_access = access;
@@ -109,7 +110,8 @@ impl RunnerDefinition {
         self.limits
     }
 
-    /// Whether its jobs may use the engine it runs on; never, unless asked.
+    /// Which engine its jobs may use: the one it runs on, one of its own,
+    /// or none, unless asked.
     pub fn engine_access(&self) -> EngineAccess {
         self.engine_access
     }
@@ -185,12 +187,12 @@ mod tests {
         let runner = definition("https://github.com/otsobide/mindweaver", "builder");
 
         assert_eq!(runner.engine_access(), EngineAccess::Isolated);
-        assert_eq!(
-            runner
-                .with_engine_access(EngineAccess::Host)
-                .engine_access(),
-            EngineAccess::Host
-        );
+        for access in [EngineAccess::Host, EngineAccess::Own] {
+            assert_eq!(
+                runner.clone().with_engine_access(access).engine_access(),
+                access
+            );
+        }
     }
 
     #[test]

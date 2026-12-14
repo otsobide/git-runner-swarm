@@ -18,6 +18,7 @@ with the repository's `compose.yaml`.
 | `GRS_GITHUB_TOKEN` | none                                    | A personal access token of GitHub's: the panel's account there.  |
 | `GRS_GITHUB_API`   | `https://api.github.com`                | Where GitHub's API is: where the token is sent.                  |
 | `GRS_GITHUB_URL`   | `https://github.com`                    | Where the GitHub the token is of is: the runners it is used for. |
+| `GRS_DIND_IMAGE`   | `docker:29-dind`                        | The image the Docker of a runner's own runs from.                |
 | `DOCKER_HOST`      | the local socket                        | Where Docker is, as for the Docker CLI.                          |
 | `RUST_LOG`         | `info`                                  | How much the panel logs.                                         |
 
@@ -350,6 +351,45 @@ address. A runner of another GitHub (one of `github.com` on a panel
 whose token is an Enterprise Server's, or the other way round) is
 created with a registration token you give it, as on a panel without an
 account, and is never named to the token's GitHub.
+
+## `GRS_DIND_IMAGE`
+
+The image the Docker of a runner's own runs from, for the runners
+created with **A Docker of its own**: Docker's official image of its
+engine in a container ("Docker in Docker"). `docker:29-dind` unless
+set: the latest release of Docker 29, as it is when the image is first
+pulled.
+
+The panel starts a container of it beside each such runner, privileged,
+as `dockerd --host=unix://… --group=…`, and gives it the runner's
+restart policy and limits. So an image set here must take that command
+as Docker's own does: a tag of it, a mirror of one, or an image built
+from one.
+
+As with the runners' image, it is pulled only when Docker does not have
+it, and a runner's Docker keeps the image it was created from:
+
+- changing the variable changes the engine of runners created
+  afterwards, not of existing ones;
+- `docker:29-dind` is pulled once and does not move by itself: `docker
+  pull` it again, then recreate runners, to move them to a newer
+  Docker 29.
+
+**Pinning a version**, so every runner's Docker is the same one:
+
+```yaml
+GRS_DIND_IMAGE: docker:29.10.2-dind
+```
+
+**A mirror**, for a host that cannot reach Docker Hub:
+
+```yaml
+GRS_DIND_IMAGE: registry.example.com/library/docker:29-dind
+```
+
+An engine needs a privileged container. On a host whose Docker will
+not run one, runners cannot be given a Docker of their own, whatever
+the image: creating such a runner fails, saying what Docker refused.
 
 ## `DOCKER_HOST`
 

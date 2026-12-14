@@ -133,7 +133,8 @@ answered all the while.
   "busy": true,
   "job": "train (3.12)",
   "replace": false,
-  "github": {"status": "online", "busy": true}
+  "github": {"status": "online", "busy": true},
+  "docker": "none"
 }
 ```
 
@@ -150,7 +151,7 @@ answered all the while.
 | `lifecycle`  | string          | `persistent` (job after job) or `ephemeral` (one job).                                              |
 | `cpus`       | string or null  | The most CPUs it may use, `1.5`; `null` for no limit.                                               |
 | `memory`     | string or null  | The most memory it may use, in the largest whole unit, `4g` or `1536m`; `null` for no limit.        |
-| `host_docker`| boolean         | Whether its jobs are given the host's Docker.                                                       |
+| `host_docker`| boolean         | Whether its jobs are given the host's Docker: `true` exactly when `docker` is `host`. Kept for what read it before `docker` was answered. |
 | `host_gpu`   | boolean         | Whether its jobs are given the host's GPUs.                                                         |
 | `image`      | string          | The image its container runs.                                                                       |
 | `status`     | string          | Its container's state: `created`, `running`, `restarting`, `paused`, `exited` or `dead`.            |
@@ -161,6 +162,7 @@ answered all the while.
 | `job`        | string or null  | The name its workflow gives the job it is running; `null` when it runs none, or when its name cannot be told. |
 | `replace`    | boolean         | Whether it is replaced by a new runner once it has finished its job.                                |
 | `github`     | object or null  | What GitHub says of it; `null` when the panel has no account on GitHub, or could not ask it.        |
+| `docker`     | string          | Which Docker its jobs are given: `none`, `host` for the host's, or `own` for one of the runner's own, in a container beside it (`git-runner-swarm-<id>-docker`). |
 
 `github` holds:
 
@@ -303,7 +305,8 @@ curl 'http://localhost:8080/api/runners?owner=lumen-labs&label=gpu'
     "busy": true,
     "job": "train (3.12)",
     "replace": false,
-    "github": {"status": "online", "busy": true}
+    "github": {"status": "online", "busy": true},
+    "docker": "none"
   }
 ]
 ```
@@ -313,7 +316,9 @@ curl 'http://localhost:8080/api/runners?owner=lumen-labs&label=gpu'
 Creates a runner and starts it, pulling its image first if Docker does
 not have it (the first pull of GitHub's image takes a while: it is over
 2 GB unpacked). The answer comes once the container has started; registering
-with GitHub happens in the container, after that.
+with GitHub happens in the container, after that. For a runner given a
+Docker of its own, that Docker's container is created and started
+first, its image pulled if it is missing too.
 
 | Field       | Required | What it is                                                                                     |
 | ----------- | -------- | ---------------------------------------------------------------------------------------------- |
@@ -324,11 +329,12 @@ with GitHub happens in the container, after that.
 | `lifecycle` | no       | `persistent` (the default) or `ephemeral`.                                                     |
 | `cpus`      | no       | The most CPUs it may use: a number or a string, from `0.01` to `1024`, to a thousandth.        |
 | `memory`    | no       | The most memory it may use: `512m`, `4g`, `1.5g` (`k`, `m`, `g`, `t`, or bytes); at least 6 MiB. |
-| `host_docker` | no     | `true` to give its jobs the host's Docker (see [security.md](security.md)); `false` by default. |
+| `host_docker` | no     | `true` for `docker: "host"`, as it was asked before there was a choice; still taken. Given with `docker`, the two must agree. |
 | `host_gpu`  | no       | `true` to give its jobs the host's GPUs (see [`GRS_RUNNER_GPUS`](configuration.md#grs_runner_gpus)); `false` by default. |
 | `image`     | no       | The `key` of an image from `GET /api/images`; the forge's default if left out or empty.        |
 | `forge`     | no       | `github` (the default).                                                                        |
 | `replace`   | no       | `true` to have a new runner replace it after each job; `false` by default. Only for an `ephemeral` runner, on a panel with an account on GitHub. |
+| `docker`    | no       | Which Docker its jobs are given: `none` (the default), `own` for one of the runner's own, or `host` for the host's. See [usage.md](usage.md#docker-in-jobs) for what each allows, and [security.md](security.md#what-runners-can-do) before giving either. |
 
 A panel given a GitHub token
 ([`GRS_GITHUB_TOKEN`](configuration.md#grs_github_token)) has an
@@ -376,7 +382,8 @@ The runner, or `404` if there is none with that id.
 Start or stop the runner's container, and answer the runner as it is
 afterwards. Stopping gives the runner `GRS_STOP_TIMEOUT` seconds (30 by
 default) to stop cleanly before it is killed. Starting a running runner,
-or stopping a stopped one, is not an error.
+or stopping a stopped one, is not an error. A Docker of the runner's
+own is started before it, and stopped after it.
 
 Stopping a runner cancels the job it is running, and the API does not
 ask: the web panel does, having read `busy`. A script that should not
@@ -385,7 +392,8 @@ cancel a job checks `busy` first, knowing it may have changed since.
 ## `DELETE /api/runners/{id}`
 
 Removes the runner's container, stopping it first if it runs, and
-answers `204 No Content`.
+answers `204 No Content`. A Docker of the runner's own is removed with
+it: its container, and the volumes the two shared.
 
 With an account on GitHub, the panel then has GitHub forget the runner.
 If GitHub cannot be told (out of reach, or its token refused), the
@@ -442,25 +450,26 @@ Every failure is answered with a status and a body saying why:
 `field` is there when a single value is to blame, named as the domain
 names it: `URL`, `owner` or `repository` (a part of the URL), `runner
 name`, `registration token`, `label`, `lifecycle`, `CPU limit`,
-`memory limit`, `image`, `forge`, `scope`, `status`, `lines` or
-`replacement`.
+`memory limit`, `image`, `forge`, `scope`, `status`, `lines`,
+`replacement` or `engine access` (what `docker` asks for).
 
 | Status | When                                                                                        |
 | ------ | ------------------------------------------------------------------------------------------- |
-| `400`  | The body or the query is not what the endpoint takes: not JSON, or a missing or unknown field. |
+| `400`  | The body or the query is not what the endpoint takes: not JSON, a missing or unknown field, or `docker` and `host_docker` that do not say the same. |
 | `401`  | The panel asks for a password, and the request carries no session's cookie and no password, or a wrong password. |
 | `403`  | The request was sent to a name the panel is not served as, or by a page of another site.    |
 | `404`  | No runner has that id, or no endpoint has that path.                                        |
 | `409`  | Another runner already has that name for that URL.                                          |
 | `422`  | A value is invalid, or names an image that does not exist or serves another forge; a token is needed and the panel has no account; a runner cannot be replaced; GitHub does not know the URL. |
 | `429`  | Too many wrong passwords were given lately; `Retry-After` says how many seconds until one is taken again. |
-| `502`  | Docker refused: the image could not be pulled, or the container not created or started. Or GitHub issued no token: it refused the panel's, failed, or could not be reached. |
+| `502`  | Docker refused: the image could not be pulled, or the container not created or started, or the runner not given a Docker of its own. Or GitHub issued no token: it refused the panel's, failed, or could not be reached. |
 | `503`  | Docker cannot be reached.                                                                   |
 
 Some answers, as the server gives them:
 
 ```
 400  {"error": "Failed to deserialize the JSON body into the target type: colour: unknown field `colour`, expected one of `forge`, `url`, `name`, `token`, `labels`, `lifecycle`, `image` at line 1 column 63"}
+400  {"error": "`docker` is `own` and `host_docker` is `true`, which do not say the same: leave `host_docker` out, or have it agree"}
 401  {"error": "this panel asks for its password: log in, or send it as `Authorization: Bearer`"}
 401  {"error": "that is not the panel's password"}
 403  {"error": "this panel is not served as `runners.example.com`; to reach it by that name, list the name in GRS_ALLOWED_HOSTS"}
@@ -473,6 +482,7 @@ Some answers, as the server gives them:
 422  {"error": "a registration token is needed: the panel has no account on github at https://github.com to ask for one", "field": "registration token"}
 422  {"error": "only a runner that takes one job can be replaced after each: one that takes job after job is never done", "field": "replacement"}
 422  {"error": "https://github.com/lumen-labs/inference was not found with the panel's token: GitHub knows no such repository, or does not let the token see its runners; ...", "field": "URL"}
+422  {"error": "invalid engine access: `podman` is not none, host or own", "field": "engine access"}
 429  {"error": "too many wrong passwords; none is taken for the next 42 seconds"}
 502  {"error": "the panel's token was refused: GitHub does not know it (\"Bad credentials\"), so the token in GRS_GITHUB_TOKEN is mistyped, has expired or was revoked; ..."}
 ```

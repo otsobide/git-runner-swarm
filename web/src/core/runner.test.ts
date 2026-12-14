@@ -47,6 +47,7 @@ function runner(overrides: Partial<Runner> = {}): Runner {
     job: null,
     replace: false,
     github: null,
+    docker: 'none',
     ...overrides,
   }
 }

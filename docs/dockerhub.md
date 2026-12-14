@@ -61,9 +61,13 @@ the runner registers with GitHub as its container starts.
   taking one job with a new one after each job. See
   [an account on GitHub](https://github.com/otsobide/git-runner-swarm/blob/main/docs/usage.md#an-account-on-github),
   and [what the token can do](https://github.com/otsobide/git-runner-swarm/blob/main/docs/security.md#the-panels-github-token).
+- **Gives a runner's jobs Docker**, only when asked: an engine of the
+  runner's own, beside it and deleted with it, where `container:` jobs
+  and `services:` work; or the host's. How each works is in the
+  [usage guide](https://github.com/otsobide/git-runner-swarm/blob/main/docs/usage.md#docker-in-jobs).
 - **Limits** the CPU and memory each runner may use, and, only when
-  asked, gives a runner's jobs the host's Docker to build images with,
-  or the host's GPUs (AMD, Intel or NVIDIA) to render and compute on.
+  asked, gives a runner's jobs the host's GPUs (AMD, Intel or NVIDIA)
+  to render and compute on.
 - **Stores nothing but Docker**: a runner is a container, with its
   definition in the container's labels. The panel can be stopped or
   upgraded while the runners carry on.
@@ -91,6 +95,7 @@ Environment variables, each optional:
 | `GRS_RUNNER_GPUS`          | `/dev/dri`                              | The GPUs runners given the host's get: device paths, `nvidia`. |
 | `GRS_GITHUB_TOKEN`         | none                                    | A personal access token of GitHub's, optional: the panel's account there. |
 | `GRS_GITHUB_API`           | `https://api.github.com`                | Where GitHub's API is: an Enterprise Server's, with `GRS_GITHUB_URL`. |
+| `GRS_DIND_IMAGE`           | `docker:29-dind`                        | The image the Docker of a runner's own runs from: a pinned tag, a mirror. |
 | `GRS_LISTEN`               | `0.0.0.0:8080`                          | The address the panel listens on, in its container.            |
 | `GRS_ALLOWED_HOSTS`        | none                                    | The names the panel is reached by, besides `localhost` and IP addresses. |
 | `GRS_PASSWORD`             | none                                    | The password the panel asks for, 8 characters or more. Without one, it asks for none. |
@@ -109,7 +114,8 @@ over HTTPS, and tell the panel the name it is then reached by
 (`GRS_ALLOWED_HOSTS`). A password alone does not make it safe to
 publish: it is one password for everyone, and the panel speaks plain
 HTTP, so it crosses the network as it is typed. The jobs of a runner
-given the host's Docker are as much root on the host. See the
+given the host's Docker are as much root on the host, and a Docker of
+the runner's own, which runs privileged, is no sandbox either. See the
 [security guide](https://github.com/otsobide/git-runner-swarm/blob/main/docs/security.md).
 
 ## More

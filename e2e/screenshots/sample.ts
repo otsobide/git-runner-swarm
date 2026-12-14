@@ -28,6 +28,7 @@ export interface SampleRunner {
   job: string | null
   replace: boolean
   github: { status: 'online' | 'offline' | 'unregistered'; busy: boolean } | null
+  docker: 'none' | 'own' | 'host'
 }
 
 const image = 'ghcr.io/actions/actions-runner:latest'
@@ -65,6 +66,7 @@ function runner(url: string, name: string, rest: Partial<SampleRunner> = {}): Sa
     job: null,
     replace: false,
     github: null,
+    docker: rest.host_docker === true ? 'host' : 'none',
     ...rest,
   }
 }
@@ -106,6 +108,7 @@ const runners: SampleRunner[] = [
   runner('https://github.com/quayside-dev/api', 'api-1', {
     labels: ['arm64'],
     cpus: '2',
+    docker: 'own',
     created_at: now - 20 * days,
     busy: true,
     job: 'test (node 24)',

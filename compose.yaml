@@ -43,3 +43,6 @@ services:
       # costs, and keep it in a file of its own (env_file) rather than
       # here:
       # GRS_GITHUB_TOKEN: github_pat_...
+      # A pinned tag, or a mirror, of Docker's image of its engine, which
+      # the Docker of a runner's own runs from:
+      # GRS_DIND_IMAGE: docker:29.10.2-dind

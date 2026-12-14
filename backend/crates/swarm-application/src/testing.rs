@@ -92,6 +92,7 @@ impl RunnerImage for FakeImage {
                 EnvironmentVariable::secret("RUNNER_TOKEN", token.expose()),
             ],
             restart: RestartPolicy::UnlessStopped,
+            own_engine: None,
         }
     }
 

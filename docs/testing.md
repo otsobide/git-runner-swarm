@@ -41,7 +41,10 @@ Tests that need a Docker engine are marked `#[ignore]`, so `cargo test`
 passes anywhere; `make test/backend` and CI run them with
 `--include-ignored`. They run `busybox:1.37` containers that sleep,
 which is enough to see a container created, started, stopped, listed and
-removed, and they remove every container they create.
+removed, and they remove every container they create. Those of a
+runner's own Docker run its engine too, a privileged container of
+`docker:29-dind`, and remove it and its volumes: they need an engine
+that runs privileged containers.
 
 Worth knowing about:
 
@@ -63,7 +66,22 @@ Worth knowing about:
   after page, no redirect followed, and what is made of each answer
   GitHub can give. Nothing tests it against GitHub itself.
 - `swarm-docker/tests/docker_runtime.rs` runs the Docker runtime against
-  the engine.
+  the engine. For a runner given a Docker of its own: its engine's
+  container and what it is never listed as, the volumes the two share,
+  both stopped, started and removed together, nothing left by a launch
+  that fails half-way, and a runner restarted once its engine was
+  restarted without it.
+- `swarm-server/tests/own_docker.rs` puts GitHub's real image and the
+  Docker runtime together, as only the server does: a container of
+  `ghcr.io/actions/actions-runner` is launched with a Docker of its
+  own, without registering (its command sleeps), and what a job does
+  is done by hand with the image's Docker CLI: reach the engine as the
+  `runner` user, mount the work directory into a container and read
+  what each wrote, reach a published port on `localhost`, find the
+  image's Node in the engine. It pulls GitHub's image if Docker lacks
+  it (over 2 GB), and a small image inside the runner's Docker, so it
+  needs the network. No real job is run: that takes a runner
+  registered with GitHub.
 - `swarm-http/tests/` drives the router with requests, against the
   in-memory runtime; `hosts.rs` there, with requests sent to names the
   panel is not served as, and from pages of other sites; `login.rs`,
@@ -143,6 +161,7 @@ panel.
 | `login.spec.ts`       | A panel given a password: its API refused, and the login form shown, to who has not logged in; a wrong password; logging in, creating a runner and logging out; a script let in by the password; the form back once the panel was restarted. |
 | `jobs.spec.ts`        | The job a runner is running, said in its row and by the API; **Stop** asking first, and declined; a runner at no job stopped at once; **Delete** saying what becomes of the job; a runner that prints its diagnostic log, as GitHub's image has them do, known to be at a job, unnamed. |
 | `github.spec.ts`      | The panel with an account on GitHub: a runner created with a token it asks GitHub for, removed from GitHub when deleted, shown with what GitHub says of it, and replaced after each job; and none of it on the panel without one. |
+| `own-docker.spec.ts`  | A runner given a Docker of its own from the form: its engine beside it and listed as no runner, what the two share, and stopping, starting and deleting acting on both, volumes included. |
 
 **The stand-in runner image** is laid out like GitHub's (a `runner`
 user, `/home/runner`, `config.sh` and `run.sh`), so the panel's own
@@ -168,7 +187,9 @@ network:
   panel sees a job being run and no name for it.
 
 The tests read those files inside the runners' containers, to check
-what each runner was really started with.
+what each runner was really started with. The image has no Docker CLI:
+what jobs do with a Docker is not tested here, but with GitHub's image
+(`swarm-server/tests/own_docker.rs`, above).
 
 **The stand-in for GitHub's API** (`e2e/fake-github`, a few lines of
 Node) answers what the panel with an account asks: it issues

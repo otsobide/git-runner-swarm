@@ -98,7 +98,7 @@ describe('CreateRunnerPanel', () => {
     wrapper.unmount()
   })
 
-  it('gives the runner’s jobs this host’s Docker only when asked', async () => {
+  it('gives the runner’s jobs no Docker unless asked, and then the one chosen', async () => {
     const asked: NewRunner[] = []
     const wrapper = panel(async (runner) => {
       asked.push(runner)
@@ -108,13 +108,36 @@ describe('CreateRunnerPanel', () => {
     await fill(wrapper)
     await wrapper.find('form').trigger('submit')
     await flushPromises()
-    await choice(wrapper, 'Give its jobs this host’s Docker').setValue(true)
+    await wrapper.find('input[name="docker"][value="own"]').setValue(true)
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    await wrapper.find('input[name="docker"][value="host"]').setValue(true)
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    await wrapper.find('input[name="docker"][value="none"]').setValue(true)
     await wrapper.find('form').trigger('submit')
     await flushPromises()
 
-    expect(asked[0]).not.toHaveProperty('host_docker')
-    expect(asked[1]).toMatchObject({ host_docker: true })
+    expect(asked[0]).not.toHaveProperty('docker')
+    expect(asked[1]).toMatchObject({ docker: 'own' })
+    expect(asked[2]).toMatchObject({ docker: 'host' })
+    expect(asked[3]).not.toHaveProperty('docker')
     expect(asked[1]).not.toHaveProperty('host_gpu')
+    wrapper.unmount()
+  })
+
+  it('says of each Docker what it means for the runner’s jobs, and what it costs', () => {
+    const wrapper = panel(async () => aRunner())
+
+    const choices = wrapper
+      .findAll('label.choice')
+      .filter((label) => label.find('input[name="docker"]').exists())
+      .map((label) => [label.find('strong').text(), label.find('.hint').text()])
+
+    expect(choices.map(([title]) => title)).toEqual(['No Docker', 'A Docker of its own', 'This host’s Docker'])
+    expect((wrapper.find('input[name="docker"][value="none"]').element as HTMLInputElement).checked).toBe(true)
+    expect(choices[1]![1]).toContain('runs privileged')
+    expect(choices[2]![1]).toContain('control this host as root does')
     wrapper.unmount()
   })
 
@@ -134,7 +157,7 @@ describe('CreateRunnerPanel', () => {
 
     expect(asked[0]).not.toHaveProperty('host_gpu')
     expect(asked[1]).toMatchObject({ host_gpu: true })
-    expect(asked[1]).not.toHaveProperty('host_docker')
+    expect(asked[1]).not.toHaveProperty('docker')
     wrapper.unmount()
   })
 

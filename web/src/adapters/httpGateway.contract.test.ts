@@ -45,6 +45,7 @@ function expectRunner(value: Runner) {
       'job',
       'replace',
       'github',
+      'docker',
     ].sort(),
   )
   expect(value.id).toMatch(/^[0-9a-f-]{36}$/)
@@ -72,6 +73,8 @@ function expectRunner(value: Runner) {
     expect(['online', 'offline', 'unregistered']).toContain(value.github.status)
     expect(typeof value.github.busy).toBe('boolean')
   }
+  expect(['none', 'own', 'host']).toContain(value.docker)
+  expect(value.host_docker).toBe(value.docker === 'host')
 }
 
 function expectImage(value: RunnerImage) {
@@ -131,11 +134,21 @@ describe.skipIf(api === undefined)('httpGateway against the API', () => {
   })
 
   it('creates a runner given the host’s Docker, answering that it is', async () => {
-    const given = await create('given-docker', { host_docker: true })
+    const given = await create('given-docker', { docker: 'host' })
     const isolated = await create('isolated')
 
-    expect(given.host_docker).toBe(true)
-    expect(isolated.host_docker).toBe(false)
+    expectRunner(given)
+    expect(given.docker).toBe('host')
+    expect(isolated.docker).toBe('none')
+  })
+
+  // Against Docker, this starts an engine beside the runner, which takes a moment.
+  it('creates a runner given a Docker of its own, answering that it is', { timeout: 120_000 }, async () => {
+    const given = await create('own-docker', { docker: 'own' })
+
+    expectRunner(given)
+    expect(given.docker).toBe('own')
+    expect((await gateway.listRunners({ owner })).find((runner) => runner.id === given.id)?.docker).toBe('own')
   })
 
   it('creates a runner given the host’s GPUs, answering that it is', async () => {

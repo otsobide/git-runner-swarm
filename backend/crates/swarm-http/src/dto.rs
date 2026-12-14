@@ -268,23 +268,31 @@ pub(crate) struct LogsResponse {
     lines: Vec<LogLineResponse>,
 }
 
+/// One line of a runner's log, as the API answers it.
 #[derive(Debug, Serialize)]
-struct LogLineResponse {
+pub(crate) struct LogLineResponse {
     /// `stdout` or `stderr`.
     stream: &'static str,
     text: String,
+    /// When it was logged, in UTC, to the millisecond:
+    /// `2026-11-10T07:07:20.123Z`; `null` when the runtime does not say.
+    time: Option<String>,
+}
+
+impl From<&LogLine> for LogLineResponse {
+    fn from(line: &LogLine) -> Self {
+        Self {
+            stream: line.stream().as_str(),
+            text: line.text().to_owned(),
+            time: line.time().map(|time| format!("{time:.3}")),
+        }
+    }
 }
 
 impl From<&[LogLine]> for LogsResponse {
     fn from(lines: &[LogLine]) -> Self {
         Self {
-            lines: lines
-                .iter()
-                .map(|line| LogLineResponse {
-                    stream: line.stream().as_str(),
-                    text: line.text().to_owned(),
-                })
-                .collect(),
+            lines: lines.iter().map(LogLineResponse::from).collect(),
         }
     }
 }
@@ -569,9 +577,10 @@ mod tests {
     }
 
     #[test]
-    fn answers_log_lines_with_the_output_each_went_to() {
+    fn answers_log_lines_with_the_output_each_went_to_and_when_it_was_logged() {
+        let time = swarm_domain::LogTime::parse("2026-11-10T08:07:20.123456789+01:00").unwrap();
         let lines = [
-            LogLine::new(swarm_domain::LogStream::Out, "Listening for Jobs"),
+            LogLine::new(swarm_domain::LogStream::Out, "Listening for Jobs").with_time(time),
             LogLine::new(swarm_domain::LogStream::Err, "Http response code: NotFound"),
         ];
 
@@ -580,8 +589,12 @@ mod tests {
         assert_eq!(
             answered,
             json!({ "lines": [
-                { "stream": "stdout", "text": "Listening for Jobs" },
-                { "stream": "stderr", "text": "Http response code: NotFound" },
+                {
+                    "stream": "stdout",
+                    "text": "Listening for Jobs",
+                    "time": "2026-11-10T07:07:20.123Z",
+                },
+                { "stream": "stderr", "text": "Http response code: NotFound", "time": null },
             ] })
         );
     }
